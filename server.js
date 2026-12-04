@@ -3,6 +3,7 @@
 // en via UPnP/SOAP op poort 1400 aanstuurt. Geen externe dependencies.
 
 const http = require('http');
+const https = require('https');
 const dgram = require('dgram');
 const os = require('os');
 const fs = require('fs');
@@ -15,6 +16,7 @@ const PUBLIC = path.join(__dirname, 'public');
 const CONFIG_FILE = path.join(__dirname, 'config.json');
 
 let config = {};
+let dataDir = __dirname; // waar scenes.json staat
 try { config = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch { /* optioneel */ }
 
 // ---------------------------------------------------------------- XML helpers
@@ -292,7 +294,9 @@ async function groupState(g) {
     const station = val(mediaMeta, 'title');
     const isStream = STREAM_RE.test(mediaUri) || STREAM_RE.test(uri);
 
-    if (isStream) {
+    if (/\/pc-audio\.mp3/.test(mediaUri)) {
+      source = 'pc'; title = 'Pc-geluid'; artist = 'Geluid van deze computer'; album = '';
+    } else if (isStream) {
       source = 'radio';
       const sc = val(meta, 'streamContent');
       if (sc && !/^(ZPSTR_|TYPE=)/.test(sc)) {
@@ -358,28 +362,54 @@ async function loadFavorites() {
       uri: decode(tag(body, 'res')) || '',
       meta: decode(tag(body, 'resMD')) || '',
     });
+    const f = favCache[favCache.length - 1];
+    f.queueable = isQueueable(f.uri, f.meta);
   }
   return favCache;
 }
 
 const SLOW = 30000;
-async function playFavorite(g, favId) {
+// Streams (radio) spelen direct; nummers, albums en playlists gaan via de wachtrij.
+function isQueueable(uri, meta = '') {
+  if (STREAM_RE.test(uri) || /audioBroadcast/.test(meta)) return false;
+  return /^(x-rincon-cpcontainer|x-rincon-playlist|file:|x-sonos-spotify|x-sonos-http|x-sonosprog-http|x-file-cifs|http)/i.test(uri);
+}
+
+// mode: 'replace' (wachtrij vervangen en afspelen), 'next' (na het huidige nummer), 'add' (achteraan)
+async function playUri(g, uri, meta, mode = 'replace') {
+  const ip = g.coordinator.ip;
+  const I = { InstanceID: 0 };
+  if (!isQueueable(uri, meta)) {
+    if (mode !== 'replace') throw Object.assign(new Error('Radio kan niet aan de wachtrij worden toegevoegd'), { status: 400 });
+    await soap(ip, 'AVTransport', 'SetAVTransportURI', { ...I, CurrentURI: uri, CurrentURIMetaData: meta }, SLOW);
+    return soap(ip, 'AVTransport', 'Play', { ...I, Speed: 1 }, SLOW);
+  }
+  if (mode === 'replace') {
+    await soap(ip, 'AVTransport', 'RemoveAllTracksFromQueue', I);
+    await soap(ip, 'AVTransport', 'AddURIToQueue', {
+      ...I, EnqueuedURI: uri, EnqueuedURIMetaData: meta, DesiredFirstTrackNumberEnqueued: 0, EnqueueAsNext: 0,
+    }, SLOW); // playlists ophalen bij een streamingdienst kan even duren
+    await soap(ip, 'AVTransport', 'SetAVTransportURI', { ...I, CurrentURI: `x-rincon-queue:${g.coordinator.uuid}#0`, CurrentURIMetaData: '' });
+    return soap(ip, 'AVTransport', 'Play', { ...I, Speed: 1 }, SLOW);
+  }
+  let at = 0;
+  if (mode === 'next') {
+    const [mi, pi] = await Promise.all([
+      soap(ip, 'AVTransport', 'GetMediaInfo', I),
+      soap(ip, 'AVTransport', 'GetPositionInfo', I),
+    ]);
+    if ((decode(tag(mi, 'CurrentURI')) || '').startsWith('x-rincon-queue:')) at = (+tag(pi, 'Track') || 0) + 1;
+  }
+  return soap(ip, 'AVTransport', 'AddURIToQueue', {
+    ...I, EnqueuedURI: uri, EnqueuedURIMetaData: meta, DesiredFirstTrackNumberEnqueued: at, EnqueueAsNext: mode === 'next' ? 1 : 0,
+  }, SLOW);
+}
+
+async function playFavorite(g, favId, mode) {
   if (!favCache.length) await loadFavorites();
   const f = favCache.find(x => x.id === favId);
   if (!f) throw Object.assign(new Error('Favoriet niet gevonden'), { status: 404 });
-  const ip = g.coordinator.ip;
-  const I = { InstanceID: 0 };
-  const isStream = STREAM_RE.test(f.uri) || /audioBroadcast/.test(f.meta);
-  if (isStream || !f.uri.match(/^(x-rincon-cpcontainer|x-rincon-playlist|file:|x-sonos-spotify|x-sonos-http|x-sonosprog-http|x-file-cifs|http)/i)) {
-    await soap(ip, 'AVTransport', 'SetAVTransportURI', { ...I, CurrentURI: f.uri, CurrentURIMetaData: f.meta }, SLOW);
-  } else {
-    await soap(ip, 'AVTransport', 'RemoveAllTracksFromQueue', I);
-    await soap(ip, 'AVTransport', 'AddURIToQueue', {
-      ...I, EnqueuedURI: f.uri, EnqueuedURIMetaData: f.meta, DesiredFirstTrackNumberEnqueued: 0, EnqueueAsNext: 0,
-    }, SLOW); // playlists ophalen bij een streamingdienst kan even duren
-    await soap(ip, 'AVTransport', 'SetAVTransportURI', { ...I, CurrentURI: `x-rincon-queue:${g.coordinator.uuid}#0`, CurrentURIMetaData: '' });
-  }
-  await soap(ip, 'AVTransport', 'Play', { ...I, Speed: 1 }, SLOW);
+  return playUri(g, f.uri, f.meta, mode);
 }
 
 // ---------------------------------------------------------------- Actions
@@ -410,7 +440,10 @@ async function groupAction(id, action, body) {
       const mode = MODE_OF(body.shuffle ?? sh, body.repeat ?? rep);
       return soap(ip, 'AVTransport', 'SetPlayMode', { ...I, NewPlayMode: mode });
     }
-    case 'favorite': return playFavorite(g, body.id);
+    case 'favorite': return playFavorite(g, body.id, body.mode);
+    case 'browse-play': return playBrowsed(g, body.id, body.mode);
+    case 'radio-play': return playRadio(g, body);
+    case 'pc-audio': return playPcAudio(g);
     case 'sleep':
       return soap(ip, 'AVTransport', 'ConfigureSleepTimer', {
         ...I, NewSleepTimerDuration: +body.minutes > 0 ? toHms(+body.minutes * 60) : '',
@@ -426,6 +459,19 @@ async function groupAction(id, action, body) {
     case 'queue-remove':
       return soap(ip, 'AVTransport', 'RemoveTrackFromQueue', { ...I, ObjectID: `Q:0/${Math.floor(+body.n) || 0}`, UpdateID: 0 });
     case 'queue-clear': return soap(ip, 'AVTransport', 'RemoveAllTracksFromQueue', I);
+    case 'queue-move': {
+      // van positie 'from' naar positie 'to' (beide 1-based, 'to' = plek na het verplaatsen)
+      const from = Math.floor(+body.from), to = Math.floor(+body.to);
+      if (!(from >= 1 && to >= 1) || from === to) return null;
+      return soap(ip, 'AVTransport', 'ReorderTracksInQueue', {
+        ...I, StartingIndex: from, NumberOfTracks: 1, InsertBefore: to > from ? to + 1 : to, UpdateID: 0,
+      });
+    }
+    case 'queue-save': {
+      const title = String(body.title || '').trim().slice(0, 100);
+      if (!title) throw Object.assign(new Error('Geef de playlist een naam'), { status: 400 });
+      return soap(ip, 'AVTransport', 'SaveQueue', { ...I, Title: title, ObjectID: '' }, 10000);
+    }
     default: throw Object.assign(new Error('Onbekende actie'), { status: 400 });
   }
 }
@@ -481,6 +527,266 @@ async function getQueue(id) {
   return { items, total: +tag(r, 'TotalMatches') || items.length };
 }
 
+// ---------------------------------------------------------------- Bladeren
+// Sonos-playlists (SQ:) en de muziekbibliotheek (A:...). Items worden onthouden zodat
+// afspelen/toevoegen alleen een id nodig heeft.
+const browseCache = new Map();
+const BROWSE_ROOT = [
+  ['SQ:', 'Sonos-playlists'],
+  ['A:ALBUMARTIST', 'Artiesten'],
+  ['A:ALBUM', 'Albums'],
+  ['A:GENRE', 'Genres'],
+  ['A:TRACKS', 'Nummers'],
+  ['A:PLAYLISTS', 'Geïmporteerde playlists'],
+];
+
+async function browseRaw(ip, id, start = 0, count = 100) {
+  const r = await soap(ip, 'ContentDirectory', 'Browse', {
+    ObjectID: id, BrowseFlag: 'BrowseDirectChildren', Filter: '*',
+    StartingIndex: start, RequestedCount: count, SortCriteria: '',
+  }, 10000);
+  return { didl: decode(tag(r, 'Result')) || '', total: +tag(r, 'TotalMatches') || 0 };
+}
+
+async function browse(id, start = 0) {
+  const t = await refreshTopology();
+  const ip = t.groups[0] && t.groups[0].coordinator.ip;
+  if (!ip) return { id, items: [], total: 0 };
+  if (!id || id === 'root') {
+    const items = await Promise.all(BROWSE_ROOT.map(async ([cid, title]) => {
+      const { total } = await browseRaw(ip, cid, 0, 0).catch(() => ({ total: 0 }));
+      return { id: cid, title, sub: `${total} ${total === 1 ? 'item' : 'items'}`, container: true, count: total };
+    }));
+    return { id: 'root', title: 'Bladeren', items, total: items.length };
+  }
+  const { didl, total } = await browseRaw(ip, id, Math.max(0, +start || 0), 100);
+  const items = [];
+  for (const m of didl.matchAll(/<(container|item)\s([^>]*)>([\s\S]*?)<\/\1>/g)) {
+    const a = attrs(m[2]);
+    const b = m[3];
+    const uri = decode(tag(b, 'res')) || '';
+    const item = {
+      id: a.id,
+      title: decode(tag(b, 'title')) || '',
+      sub: [decode(tag(b, 'creator')), decode(tag(b, 'album'))].filter(Boolean).join(' · '),
+      art: absArt(decode(tag(b, 'albumArtURI')), ip),
+      container: m[1] === 'container',
+      playable: !!uri,
+      deletable: /^SQ:\d+$/.test(a.id),
+    };
+    // DIDL-metadata voor AddURIToQueue: het element zelf, zonder <res>
+    const metaEl = m[0].replace(/<res[^>]*>[\s\S]*?<\/res>/g, '');
+    browseCache.set(a.id, {
+      uri,
+      meta: '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" ' +
+        'xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">' + metaEl + '</DIDL-Lite>',
+    });
+    items.push(item);
+  }
+  if (browseCache.size > 5000) browseCache.clear();
+  return { id, items, total, start: +start || 0 };
+}
+
+async function playBrowsed(g, id, mode) {
+  const e = browseCache.get(id);
+  if (!e || !e.uri) throw Object.assign(new Error('Dit item kan niet worden afgespeeld'), { status: 400 });
+  return playUri(g, e.uri, e.meta, mode);
+}
+
+async function deletePlaylist(id) {
+  if (!/^SQ:\d+$/.test(id)) throw Object.assign(new Error('Alleen Sonos-playlists kunnen worden verwijderd'), { status: 400 });
+  const t = await refreshTopology();
+  await soap(t.groups[0].coordinator.ip, 'ContentDirectory', 'DestroyObject', { ObjectID: id });
+}
+
+// ---------------------------------------------------------------- Radio zoeken (TuneIn)
+// Zoekt via de openbare TuneIn-API en speelt de stream rechtstreeks af (x-rincon-mp3radio),
+// zodat er geen TuneIn-account of -dienst in Sonos nodig is.
+function getJson(url, timeout = 8000) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { timeout, headers: { 'User-Agent': 'SonosControl/1.0', Accept: 'application/json' } }, res => {
+      let d = '';
+      res.setEncoding('utf8');
+      res.on('data', c => { d += c; if (d.length > 2e6) req.destroy(); });
+      res.on('end', () => { try { resolve(JSON.parse(d)); } catch { reject(new Error('Ongeldig antwoord van TuneIn')); } });
+    });
+    req.on('timeout', () => req.destroy(new Error('TuneIn reageert niet')));
+    req.on('error', reject);
+  });
+}
+const TUNEIN = 'https://opml.radiotime.com';
+const radioCache = new Map();
+
+async function searchRadio(q) {
+  q = String(q || '').trim().slice(0, 100);
+  if (!q) return [];
+  const d = await getJson(`${TUNEIN}/Search.ashx?render=json&types=station&formats=mp3,aac&query=${encodeURIComponent(q)}`);
+  const out = [];
+  for (const b of d.body || []) {
+    if (b.element !== 'outline' && b.type !== 'audio') continue;
+    if (!/^s\d+$/.test(b.guide_id || '')) continue;
+    const st = { id: b.guide_id, title: b.text || '', sub: b.subtext || '', art: (b.image || '').replace(/^http:/, 'https:') || null, bitrate: +b.bitrate || null, format: b.formats || '' };
+    radioCache.set(st.id, st);
+    out.push(st);
+  }
+  return out.slice(0, 40);
+}
+
+async function radioStream(id) {
+  if (!/^s\d+$/.test(id || '')) throw Object.assign(new Error('Ongeldige zender'), { status: 400 });
+  const d = await getJson(`${TUNEIN}/Tune.ashx?render=json&formats=mp3,aac&id=${id}`);
+  const list = (d.body || []).filter(x => x.url && /^https?:\/\//.test(x.url) && !/\.(m3u8?|pls)(\?|$)/i.test(x.url));
+  if (!list.length) throw Object.assign(new Error('Deze zender heeft geen stream die Sonos kan afspelen'), { status: 422 });
+  list.sort((a, b) => (+b.reliability || 0) - (+a.reliability || 0) || (/^http:/.test(a.url) ? -1 : 1));
+  return list[0].url;
+}
+
+function radioMeta(st, uri) {
+  const inner = '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" ' +
+    'xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">' +
+    `<item id="R:0/0/0" parentID="R:0/0" restricted="true"><dc:title>${esc(st.title)}</dc:title>` +
+    '<upnp:class>object.item.audioItem.audioBroadcast</upnp:class>' +
+    (st.art ? `<upnp:albumArtURI>${esc(st.art)}</upnp:albumArtURI>` : '') +
+    '<desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">SA_RINCON65031_</desc></item></DIDL-Lite>';
+  return inner;
+}
+const toRadioUri = url => 'x-rincon-mp3radio://' + url.replace(/^http:\/\//i, '');
+
+async function radioStation(body) {
+  const st = radioCache.get(body.id) || { id: body.id, title: String(body.title || 'Radio').slice(0, 120), art: body.art || null };
+  const uri = toRadioUri(await radioStream(st.id));
+  return { st, uri, meta: radioMeta(st, uri) };
+}
+
+async function playRadio(g, body) {
+  const { uri, meta } = await radioStation(body);
+  const I = { InstanceID: 0 };
+  await soap(g.coordinator.ip, 'AVTransport', 'SetAVTransportURI', { ...I, CurrentURI: uri, CurrentURIMetaData: meta }, SLOW);
+  return soap(g.coordinator.ip, 'AVTransport', 'Play', { ...I, Speed: 1 }, SLOW);
+}
+
+// Geluid van de pc: de Electron-app levert een mp3-stream via setPcStream()
+let pcStreamHandler = null;
+function setPcStream(fn) { pcStreamHandler = fn; }
+function pcStreamUri(speakerIp) {
+  return `x-rincon-mp3radio://${callbackIp(speakerIp)}:${notifyPort}/pc-audio.mp3`;
+}
+async function playPcAudio(g) {
+  if (!pcStreamHandler || !notifyServer) throw Object.assign(new Error('Pc-geluid is alleen beschikbaar in de Windows-app'), { status: 400 });
+  const ip = g.coordinator.ip;
+  const uri = pcStreamUri(ip);
+  const I = { InstanceID: 0 };
+  await soap(ip, 'AVTransport', 'SetAVTransportURI', { ...I, CurrentURI: uri, CurrentURIMetaData: radioMeta({ title: 'Pc-geluid' }, uri) }, SLOW);
+  return soap(ip, 'AVTransport', 'Play', { ...I, Speed: 1 }, SLOW);
+}
+
+// Zender opslaan als Sonos-favoriet (zichtbaar in alle Sonos-apps)
+async function saveRadioFavorite(body) {
+  const { st, uri, meta } = await radioStation(body);
+  const t = await refreshTopology();
+  const ip = t.groups[0].coordinator.ip;
+  const el = '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" ' +
+    'xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">' +
+    `<item id="" parentID="FV:2" restricted="false"><dc:title>${esc(st.title)}</dc:title>` +
+    '<upnp:class>object.itemobject.item.sonos-favorite</upnp:class>' +
+    `<res protocolInfo="x-rincon-mp3radio:*:*:*">${esc(uri)}</res>` +
+    (st.art ? `<upnp:albumArtURI>${esc(st.art)}</upnp:albumArtURI>` : '') +
+    '<r:type>instantPlay</r:type><r:description>Radio</r:description>' +
+    `<r:resMD>${esc(meta)}</r:resMD></item></DIDL-Lite>`;
+  await soap(ip, 'ContentDirectory', 'CreateObject', { ContainerID: 'FV:2', Elements: el });
+  favCache = [];
+}
+
+async function deleteFavorite(id) {
+  if (!/^FV:2\/\d+$/.test(id)) throw Object.assign(new Error('Ongeldige favoriet'), { status: 400 });
+  const t = await refreshTopology();
+  await soap(t.groups[0].coordinator.ip, 'ContentDirectory', 'DestroyObject', { ObjectID: id });
+  favCache = [];
+}
+
+// ---------------------------------------------------------------- Scènes
+// Een scène zet kamers in één groep, stelt het volume in en start een favoriet,
+// of pauzeert alles. Opgeslagen in scenes.json naast de instellingen.
+const scenesFile = () => path.join(dataDir, 'scenes.json');
+function loadScenes() {
+  try { return JSON.parse(fs.readFileSync(scenesFile(), 'utf8')).filter(x => x && x.id); } catch { return []; }
+}
+function writeScenes(list) {
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(scenesFile(), JSON.stringify(list, null, 2));
+  bus.emit('scenes', list);
+  broadcast('scenes', '{}');
+}
+function saveScene(body) {
+  const list = loadScenes();
+  const bad = msg => Object.assign(new Error(msg), { status: 400 });
+  const name = String(body.name || '').trim().slice(0, 40);
+  if (!name) throw bad('Geef de scène een naam');
+  const action = body.action === 'pause-all' ? 'pause-all' : 'play';
+  const rooms = (Array.isArray(body.rooms) ? body.rooms : []).filter(u => typeof u === 'string').slice(0, 32);
+  if (action === 'play' && !rooms.length) throw bad('Kies minstens één kamer');
+  const scene = {
+    id: body.id || 'sc' + Date.now().toString(36),
+    name, action, rooms,
+    favoriteId: body.favoriteId || null,
+    favoriteTitle: body.favoriteTitle || null,
+    volume: body.volume === null || body.volume === undefined || body.volume === '' ? null : clamp(body.volume),
+    hotkey: typeof body.hotkey === 'string' ? body.hotkey.slice(0, 60) : '',
+  };
+  const i = list.findIndex(x => x.id === scene.id);
+  if (i >= 0) list[i] = scene; else list.push(scene);
+  writeScenes(list);
+  return scene;
+}
+function deleteScene(id) {
+  writeScenes(loadScenes().filter(x => x.id !== id));
+}
+
+async function runScene(id) {
+  const sc = loadScenes().find(x => x.id === id);
+  if (!sc) throw Object.assign(new Error('Scène niet gevonden'), { status: 404 });
+  let t = await refreshTopology(true);
+  const I = { InstanceID: 0 };
+  if (sc.action === 'pause-all') {
+    await Promise.all(t.groups.map(g => soap(g.coordinator.ip, 'AVTransport', 'Pause', I)
+      .catch(e => (e.upnp === '701' ? soap(g.coordinator.ip, 'AVTransport', 'Stop', I) : null)).catch(() => null)));
+    return;
+  }
+  const rooms = sc.rooms.filter(u => t.players[u]);
+  if (!rooms.length) throw Object.assign(new Error('De kamers van deze scène zijn niet gevonden'), { status: 404 });
+  const coord = t.players[rooms[0]];
+  const groupOf = u => t.groups.find(g => g.members.some(m => m.uuid === u));
+  // hoofdspeaker los maken als hij in een andere groep zit
+  if (groupOf(coord.uuid).coordinator.uuid !== coord.uuid) {
+    await soap(coord.ip, 'AVTransport', 'BecomeCoordinatorOfStandaloneGroup', I);
+    t = await refreshTopology(true);
+  }
+  // kamers die er niet bij horen uit de groep halen, ontbrekende kamers toevoegen
+  const want = new Set(rooms);
+  for (const m of groupOf(coord.uuid).members) {
+    if (!want.has(m.uuid)) await soap(m.ip, 'AVTransport', 'BecomeCoordinatorOfStandaloneGroup', I).catch(() => null);
+  }
+  for (const u of rooms.slice(1)) {
+    if (groupOf(u).coordinator.uuid === coord.uuid) continue;
+    await soap(t.players[u].ip, 'AVTransport', 'SetAVTransportURI', { ...I, CurrentURI: `x-rincon:${coord.uuid}`, CurrentURIMetaData: '' }).catch(() => null);
+  }
+  t = await refreshTopology(true);
+  if (sc.volume !== null) {
+    await Promise.all(rooms.map(u => soap(t.players[u].ip, 'RenderingControl', 'SetVolume', { ...I, Channel: 'Master', DesiredVolume: sc.volume }).catch(() => null)));
+  }
+  const g = t.groups.find(x => x.coordinator.uuid === coord.uuid);
+  if (sc.favoriteId) {
+    if (!favCache.length) await loadFavorites();
+    const fav = favCache.find(f => f.id === sc.favoriteId) || favCache.find(f => f.title === sc.favoriteTitle);
+    if (!fav) throw Object.assign(new Error(`Favoriet "${sc.favoriteTitle || sc.favoriteId}" bestaat niet meer`), { status: 404 });
+    await playUri(g, fav.uri, fav.meta, 'replace');
+  } else {
+    await soap(coord.ip, 'AVTransport', 'Play', { ...I, Speed: 1 });
+  }
+  selectedGroup = coord.uuid;
+  bus.emit('selected', selectedGroup);
+}
+
 // ---------------------------------------------------------------- Klank
 async function getEq(uuid) {
   const p = await getPlayer(uuid);
@@ -529,26 +835,70 @@ async function listAlarms() {
   const r = await soap(ip, 'AlarmClock', 'ListAlarms', {});
   const xml = decode(tag(r, 'CurrentAlarmList')) || '';
   alarmCache = [...xml.matchAll(/<Alarm\s([^>]*?)\/?>/g)].map(m => attrs(m[1]));
-  return alarmCache.map(a => ({
-    id: a.ID,
-    time: (a.StartTime || '').slice(0, 5),
-    days: recurrenceText(a.Recurrence),
-    enabled: a.Enabled === '1',
-    room: (t.players[a.RoomUUID] && t.players[a.RoomUUID].name) || 'Onbekende kamer',
-    source: alarmSource(a),
-    volume: +a.Volume || 0,
-  })).sort((x, y) => x.time.localeCompare(y.time));
+  if (!favCache.length) await loadFavorites().catch(() => { });
+  return alarmCache.map(a => {
+    const base = u => String(u || '').split('?')[0];
+    const title = decode(tag(a.ProgramMetaData || '', 'title'));
+    const fav = favCache.find(f => f.uri && f.uri === a.ProgramURI)
+      || favCache.find(f => f.uri && base(f.uri) === base(a.ProgramURI))
+      || (title && favCache.find(f => f.title === title));
+    return {
+      id: a.ID,
+      time: (a.StartTime || '').slice(0, 5),
+      days: recurrenceText(a.Recurrence),
+      recurrence: a.Recurrence,
+      enabled: a.Enabled === '1',
+      room: (t.players[a.RoomUUID] && t.players[a.RoomUUID].name) || 'Onbekende kamer',
+      roomId: a.RoomUUID,
+      source: alarmSource(a),
+      sourceId: /^x-rincon-buzzer:/.test(a.ProgramURI || '') ? 'buzzer' : fav ? fav.id : 'keep',
+      volume: +a.Volume || 0,
+      duration: a.Duration || '',
+    };
+  }).sort((x, y) => x.time.localeCompare(y.time));
 }
-async function setAlarmEnabled(id, enabled) {
-  if (!alarmCache.some(a => a.ID === id)) await listAlarms();
-  const a = alarmCache.find(x => x.ID === id);
-  if (!a) throw Object.assign(new Error('Wekker niet gevonden'), { status: 404 });
-  await soap(anyPlayerIp(), 'AlarmClock', 'UpdateAlarm', {
-    ID: a.ID, StartLocalTime: a.StartTime, Duration: a.Duration, Recurrence: a.Recurrence,
-    Enabled: enabled ? 1 : 0, RoomUUID: a.RoomUUID, ProgramURI: a.ProgramURI, ProgramMetaData: a.ProgramMetaData,
-    PlayMode: a.PlayMode, Volume: a.Volume, IncludeLinkedZones: a.IncludeLinkedZones,
-  });
-  a.Enabled = enabled ? '1' : '0';
+
+// Wekker aanmaken of wijzigen. Velden: time 'HH:MM', recurrence, roomId, sourceId ('buzzer' | favoriet-id | 'keep'),
+// volume, enabled, duration 'HH:MM:SS' ('' = tot je hem stopt).
+const RECURRENCE_RE = /^(ONCE|DAILY|WEEKDAYS|WEEKENDS|ON_[0-6]{1,7})$/;
+async function saveAlarm(id, body) {
+  let a = {};
+  if (id) {
+    if (!alarmCache.some(x => x.ID === id)) await listAlarms();
+    a = alarmCache.find(x => x.ID === id);
+    if (!a) throw Object.assign(new Error('Wekker niet gevonden'), { status: 404 });
+  }
+  const bad = msg => Object.assign(new Error(msg), { status: 400 });
+  const time = body.time ?? (a.StartTime || '').slice(0, 5);
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time || '')) throw bad('Ongeldige tijd');
+  const recurrence = body.recurrence ?? a.Recurrence;
+  if (!RECURRENCE_RE.test(recurrence || '')) throw bad('Ongeldige herhaling');
+  const roomId = body.roomId ?? a.RoomUUID;
+  if (!topo.players[roomId]) throw bad('Kies een kamer');
+  let uri = a.ProgramURI, meta = a.ProgramMetaData || '';
+  const src = body.sourceId ?? 'keep';
+  if (src === 'buzzer' || (!id && src === 'keep')) { uri = 'x-rincon-buzzer:0'; meta = ''; }
+  else if (src !== 'keep') {
+    if (!favCache.length) await loadFavorites();
+    const f = favCache.find(x => x.id === src);
+    if (!f) throw bad('Favoriet niet gevonden');
+    uri = f.uri; meta = f.meta;
+  }
+  const duration = body.duration ?? a.Duration ?? '01:00:00';
+  if (duration && !/^\d{2}:\d{2}:\d{2}$/.test(duration)) throw bad('Ongeldige duur');
+  const args = {
+    StartLocalTime: time + ':00', Duration: duration, Recurrence: recurrence,
+    Enabled: (body.enabled ?? (a.Enabled !== '0')) ? 1 : 0, RoomUUID: roomId,
+    ProgramURI: uri, ProgramMetaData: meta, PlayMode: a.PlayMode || 'NORMAL',
+    Volume: clamp(body.volume ?? a.Volume ?? 20), IncludeLinkedZones: a.IncludeLinkedZones || 0,
+  };
+  if (id) await soap(anyPlayerIp(), 'AlarmClock', 'UpdateAlarm', { ID: id, ...args });
+  else await soap(anyPlayerIp(), 'AlarmClock', 'CreateAlarm', args);
+  alarmCache = [];
+}
+async function deleteAlarm(id) {
+  await soap(anyPlayerIp(), 'AlarmClock', 'DestroyAlarm', { ID: id });
+  alarmCache = [];
 }
 
 // ---------------------------------------------------------------- Systeeminformatie
@@ -684,6 +1034,7 @@ const SUB_SECONDS = 300;
 function startNotifyServer(preferredPort = 0) {
   return new Promise(resolve => {
     notifyServer = http.createServer((req, res) => {
+      if (req.method === 'GET' && req.url.startsWith('/pc-audio.mp3') && pcStreamHandler) return pcStreamHandler(req, res);
       if (req.method !== 'NOTIFY') { res.writeHead(404); return res.end(); }
       let body = '';
       req.setEncoding('utf8');
@@ -848,14 +1199,46 @@ async function handleApi(req, res, url) {
     if (req.method === 'GET' && parts[0] === 'player' && parts[2] === 'eq') {
       return send(res, 200, await getEq(parts[1]));
     }
+    if (req.method === 'GET' && parts[0] === 'radio' && parts[1] === 'search') {
+      return send(res, 200, await searchRadio(url.searchParams.get('q')));
+    }
+    if (req.method === 'POST' && parts[0] === 'radio' && parts[1] === 'favorite') {
+      await saveRadioFavorite(await readBody(req));
+      broadcast('favorites', '{}');
+      return send(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && parts[0] === 'favorites' && parts[2] === 'delete') {
+      await deleteFavorite(parts[1]);
+      broadcast('favorites', '{}');
+      return send(res, 200, { ok: true });
+    }
+    if (req.method === 'GET' && parts[0] === 'scenes') {
+      return send(res, 200, loadScenes());
+    }
+    if (req.method === 'POST' && parts[0] === 'scenes') {
+      const body = await readBody(req);
+      if (parts[2] === 'delete') { deleteScene(parts[1]); return send(res, 200, { ok: true }); }
+      if (parts[2] === 'run') { await runScene(parts[1]); scheduleStatePush(200); return send(res, 200, { ok: true }); }
+      return send(res, 200, saveScene({ ...body, id: parts[1] || body.id }));
+    }
+    if (req.method === 'GET' && parts[0] === 'browse') {
+      return send(res, 200, await browse(url.searchParams.get('id') || 'root', url.searchParams.get('start')));
+    }
+    if (req.method === 'POST' && parts[0] === 'playlists' && parts[2] === 'delete') {
+      await deletePlaylist(parts[1]);
+      broadcast('browse', '{}');
+      return send(res, 200, { ok: true });
+    }
     if (req.method === 'GET' && parts[0] === 'sysinfo') {
       return send(res, 200, await systemInfo());
     }
     if (req.method === 'GET' && parts[0] === 'alarms') {
       return send(res, 200, await listAlarms());
     }
-    if (req.method === 'POST' && parts[0] === 'alarms' && parts[1]) {
-      await setAlarmEnabled(parts[1], !!(await readBody(req)).enabled);
+    if (req.method === 'POST' && parts[0] === 'alarms') {
+      const body = await readBody(req);
+      if (parts[2] === 'delete') await deleteAlarm(parts[1]);
+      else await saveAlarm(parts[1] || null, body);
       return send(res, 200, { ok: true });
     }
     if (req.method === 'POST' && parts[0] === 'selected') {
@@ -900,6 +1283,7 @@ const server = http.createServer((req, res) => {
 // Met fallbackPort (bijv. 0 = willekeurig) wordt die gebruikt als de gewenste poort bezet is.
 function start({ port = PORT, host = HOST, fallbackPort = null, configFile = null } = {}) {
   if (configFile) {
+    dataDir = path.dirname(configFile);
     try { config = JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch { /* optioneel */ }
   }
   const notify = startNotifyServer(port ? port + 10 : 0);
@@ -930,7 +1314,7 @@ function pickGroup(state = lastState) {
 }
 
 module.exports = {
-  start, shutdown, bus, groupAction, playerAction, pushState, pickGroup,
+  start, shutdown, bus, groupAction, playerAction, pushState, pickGroup, loadScenes, runScene, setPcStream,
   getState: () => lastState,
 };
 

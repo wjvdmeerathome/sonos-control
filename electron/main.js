@@ -3,7 +3,7 @@
 // toont de webinterface in een eigen venster, een mini-speler bij minimaliseren,
 // een icoon in het systeemvak, mediatoetsen en automatische updates.
 
-const { app, BrowserWindow, ipcMain, screen, shell, Tray, Menu, nativeImage, globalShortcut } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, shell, Tray, Menu, nativeImage, globalShortcut, Notification, net, session, desktopCapturer } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const sonos = require('../server');
@@ -27,7 +27,7 @@ let quitting = false;
 
 // ---------------------------------------------------------------- instellingen en vensterpositie
 const stateFile = () => path.join(app.getPath('userData'), 'window-state.json');
-const DEFAULTS = { miniEnabled: true, mediaKeys: true, volumeKeys: false, autoStart: false, closeToTray: true };
+const DEFAULTS = { miniEnabled: true, mediaKeys: true, volumeKeys: false, autoStart: false, closeToTray: true, notifications: false, smtc: false };
 let winState = {};
 function loadState() {
   try { winState = JSON.parse(fs.readFileSync(stateFile(), 'utf8')); } catch { winState = {}; }
@@ -67,6 +67,7 @@ function createMain(show = true) {
   if (winState.maximized) mainWin.maximize();
   mainWin.loadURL(base + '/');
   if (show) mainWin.once('ready-to-show', () => mainWin.show());
+  mainWin.on('show', () => updateThumbar(true)); // Windows vergeet de knoppen als het venster verborgen was
 
   mainWin.on('minimize', showMini);
   mainWin.on('restore', hideMini);
@@ -188,11 +189,17 @@ function nudgeVolume(delta) {
 }
 
 // ---------------------------------------------------------------- mediatoetsen
+let hotkeyFailed = [];
 function applyShortcuts() {
   globalShortcut.unregisterAll();
   const failed = [];
-  const reg = (key, fn) => { if (!globalShortcut.register(key, fn)) failed.push(key); };
-  if (settings().mediaKeys) {
+  const reg = (key, fn) => {
+    try { if (globalShortcut.register(key, fn)) return true; } catch { /* ongeldige combinatie */ }
+    failed.push(key);
+    return false;
+  };
+  // Met Windows-mediabediening aan regelt Windows de mediatoetsen zelf
+  if (settings().mediaKeys && !settings().smtc) {
     reg('MediaPlayPause', togglePlay);
     reg('MediaNextTrack', () => control('next'));
     reg('MediaPreviousTrack', () => control('previous'));
@@ -203,8 +210,146 @@ function applyShortcuts() {
     reg('VolumeDown', () => nudgeVolume(-2));
     reg('VolumeMute', () => { const g = sonos.pickGroup(); if (g) control('mute', { mute: !g.mute }); });
   }
-  return failed;
+  const own = new Set(failed);
+  hotkeyFailed = [];
+  for (const sc of scenes) {
+    if (sc.hotkey && !reg(sc.hotkey, () => startScene(sc.id))) hotkeyFailed.push(sc.hotkey);
+  }
+  return [...own];
 }
+
+// ---------------------------------------------------------------- scènes
+let scenes = [];
+function refreshScenes() {
+  scenes = sonos.loadScenes();
+  applyShortcuts();
+  updateTray(true);
+}
+function startScene(id) {
+  sonos.runScene(id)
+    .then(() => sonos.pushState())
+    .catch(e => {
+      const sc = scenes.find(x => x.id === id);
+      notify({ title: `Scène ${sc ? '"' + sc.name + '" ' : ''}mislukt`, body: e.message });
+    });
+}
+
+// ---------------------------------------------------------------- meldingen
+function notify({ title, body, icon }) {
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title, body, icon: icon || ICON, silent: true });
+  n.on('click', showMainWindow);
+  n.show();
+}
+let lastTrackKey = null;
+async function trackNotification(s) {
+  const g = sonos.pickGroup(s);
+  if (!g || g.empty || !isPlaying(g) || g.source === 'pc') return;
+  const t = g.track || {};
+  if (!t.title) return;
+  const key = [g.id, t.title, t.artist].join('|');
+  const first = lastTrackKey === null;
+  if (key === lastTrackKey) return;
+  lastTrackKey = key;
+  if (first || !settings().notifications) return;
+  if (mainWin && mainWin.isVisible() && mainWin.isFocused()) return;
+  if (miniWin && miniWin.isVisible()) return; // de mini-speler laat het al zien
+  let icon = null;
+  if (t.art) {
+    try {
+      const r = await net.fetch(t.art, { signal: AbortSignal.timeout(3000) });
+      if (r.ok) icon = nativeImage.createFromBuffer(Buffer.from(await r.arrayBuffer())).resize({ width: 96, height: 96, quality: 'best' });
+      if (icon && icon.isEmpty()) icon = null;
+    } catch { /* zonder hoes */ }
+  }
+  if (key !== lastTrackKey) return; // intussen al weer een ander nummer
+  notify({ title: t.title, body: [t.artist, g.name].filter(Boolean).join(' — '), icon });
+}
+
+// ---------------------------------------------------------------- pc-geluid naar Sonos
+// Een verborgen venster vangt het geluid van Windows op (loopback), codeert het als mp3
+// en stuurt het hierheen; de speaker haalt het als radiostream op via de meldingspoort.
+let captureWin = null;
+let captureReady = null;
+const pcClients = new Set();
+let pcIdleSince = 0;
+let pcStatus = { active: false, error: null };
+function setPcStatus(st) {
+  pcStatus = st;
+  for (const w of [mainWin, miniWin]) if (w && !w.isDestroyed()) w.webContents.send('pc-audio-status', st);
+}
+function pcStreamHandler(req, res) {
+  res.writeHead(200, {
+    'Content-Type': 'audio/mpeg',
+    'Cache-Control': 'no-cache, no-store',
+    'icy-name': 'Pc-geluid',
+    Connection: 'close',
+  });
+  if (req.method === 'HEAD') return res.end();
+  pcClients.add(res);
+  pcIdleSince = 0;
+  const drop = () => { pcClients.delete(res); if (!pcClients.size) pcIdleSince = Date.now(); };
+  req.on('close', drop);
+  res.on('error', drop);
+}
+ipcMain.on('pc-audio-data', (e, chunk) => {
+  if (!captureWin || e.sender !== captureWin.webContents) return;
+  const buf = Buffer.from(chunk);
+  for (const res of pcClients) {
+    // een speaker die niet bijhoudt laten we niet onbeperkt bufferen
+    if (res.writableLength > 1 << 20) { res.destroy(); pcClients.delete(res); continue; }
+    res.write(buf);
+  }
+});
+function startCapture() {
+  if (captureReady) return captureReady;
+  captureReady = new Promise((resolve, reject) => {
+    captureWin = new BrowserWindow({
+      show: false,
+      width: 200, height: 100,
+      skipTaskbar: true,
+      webPreferences: { preload: path.join(__dirname, 'capture-preload.js'), backgroundThrottling: false },
+    });
+    const onReady = (e, err) => {
+      if (!captureWin || e.sender !== captureWin.webContents) return;
+      ipcMain.off('pc-audio-ready', onReady);
+      if (err) { stopCapture(); reject(new Error(err)); } else resolve();
+    };
+    ipcMain.on('pc-audio-ready', onReady);
+    captureWin.on('closed', () => { captureWin = null; captureReady = null; ipcMain.off('pc-audio-ready', onReady); reject(new Error('Opvangen gestopt')); });
+    captureWin.loadFile(path.join(__dirname, 'capture.html'));
+  });
+  captureReady.catch(() => { /* afgehandeld door de aanroeper */ });
+  return captureReady;
+}
+function stopCapture() {
+  for (const res of pcClients) res.end();
+  pcClients.clear();
+  if (captureWin && !captureWin.isDestroyed()) captureWin.destroy();
+  captureWin = null;
+  captureReady = null;
+  if (pcStatus.active) setPcStatus({ active: false, error: null });
+}
+async function startPcAudio(groupId) {
+  const g = (groupId && (sonos.getState() || { groups: [] }).groups.find(x => x.id === groupId)) || sonos.pickGroup();
+  if (!g) return { error: 'Geen speaker gevonden' };
+  try {
+    await startCapture();
+    pcIdleSince = Date.now();
+    await sonos.groupAction(g.id, 'pc-audio', {});
+    setPcStatus({ active: true, error: null, group: g.id, since: Date.now() });
+    setTimeout(() => sonos.pushState(), 300);
+    return { ok: true };
+  } catch (e) {
+    stopCapture();
+    setPcStatus({ active: false, error: e.message });
+    return { error: e.message };
+  }
+}
+// Opvangen stoppen als geen speaker de stream meer ophaalt
+setInterval(() => {
+  if (captureWin && !pcClients.size && pcIdleSince && Date.now() - pcIdleSince > 20000) stopCapture();
+}, 5000).unref();
 
 // ---------------------------------------------------------------- starten met Windows
 function applyAutoStart() {
@@ -226,12 +371,12 @@ function updateTray(force = false) {
   const t = g && g.track ? g.track : {};
   const now = g ? (g.empty ? 'Niets aan het afspelen' : [t.title, t.artist].filter(Boolean).join(' — ')) : 'Geen speakers gevonden';
   const s = settings();
-  const sig = JSON.stringify([g && g.id, g && g.name, now, playing, queueSource(g), s, updateStatus.state]);
+  const sig = JSON.stringify([g && g.id, g && g.name, now, playing, queueSource(g), s, updateStatus.state, scenes]);
   if (!force && sig === traySig) return;
   traySig = sig;
 
   tray.setToolTip(`Sonos Control\n${g ? g.name + ': ' : ''}${now}`.slice(0, 127));
-  const live = g && (g.source === 'radio' || g.source === 'tv');
+  const live = g && (g.source === 'radio' || g.source === 'tv' || g.source === 'pc');
   const toggle = (label, key, apply) => ({
     label, type: 'checkbox', checked: !!s[key],
     click: item => { setSetting(key, item.checked); if (apply) apply(); },
@@ -243,6 +388,10 @@ function updateTray(force = false) {
     { label: 'Volgende', enabled: queueSource(g), click: () => control('next') },
     { label: 'Vorige', enabled: queueSource(g), click: () => control('previous') },
     { type: 'separator' },
+    ...(scenes.length ? [{
+      label: 'Scènes',
+      submenu: scenes.map(sc => ({ label: sc.name, accelerator: sc.hotkey || undefined, registerAccelerator: false, click: () => startScene(sc.id) })),
+    }, { type: 'separator' }] : []),
     { label: 'Sonos Control openen', click: showMainWindow },
     { label: 'Mini-speler tonen', click: () => { if (mainWin && mainWin.isVisible() && !mainWin.isMinimized()) mainWin.minimize(); showMini(true); } },
     { type: 'separator' },
@@ -251,6 +400,7 @@ function updateTray(force = false) {
     toggle('Volumetoetsen bedienen Sonos', 'volumeKeys'),
     toggle('Starten met Windows', 'autoStart'),
     toggle('Sluiten naar systeemvak', 'closeToTray'),
+    toggle('Melding bij nieuw nummer', 'notifications'),
     { type: 'separator' },
     ...(updateStatus.state === 'downloaded'
       ? [{ label: `Update naar ${updateStatus.version} installeren`, click: installUpdate }]
@@ -268,11 +418,41 @@ function createTray() {
   updateTray(true);
 }
 
+// ---------------------------------------------------------------- knoppen onder het taakbalkvoorbeeld
+const THUMB = {};
+function thumbIcon(name) {
+  if (!THUMB[name]) {
+    const dir = path.join(__dirname, '..', 'build', 'thumbar');
+    const img = nativeImage.createFromPath(path.join(dir, name + '.png'));
+    img.addRepresentation({ scaleFactor: 2, buffer: fs.readFileSync(path.join(dir, name + '@2x.png')) });
+    THUMB[name] = img;
+  }
+  return THUMB[name];
+}
+let thumbSig = '';
+function updateThumbar(force = false) {
+  if (!mainWin || mainWin.isDestroyed() || !mainWin.isVisible()) return;
+  const g = sonos.pickGroup();
+  const playing = isPlaying(g);
+  const live = g && (g.source === 'radio' || g.source === 'tv' || g.source === 'pc');
+  const q = queueSource(g);
+  const sig = JSON.stringify([!!g, playing, live, q]);
+  if (!force && sig === thumbSig) return;
+  thumbSig = sig;
+  const off = cond => (cond ? [] : ['disabled']);
+  mainWin.setThumbarButtons([
+    { tooltip: 'Vorige', icon: thumbIcon('prev'), flags: off(q), click: () => control('previous') },
+    { tooltip: playing ? (live ? 'Stoppen' : 'Pauzeren') : 'Afspelen', icon: thumbIcon(playing ? (live ? 'stop' : 'pause') : 'play'), flags: off(!!g), click: togglePlay },
+    { tooltip: 'Volgende', icon: thumbIcon('next'), flags: off(q), click: () => control('next') },
+  ]);
+}
+
 // ---------------------------------------------------------------- instellingen wijzigen
 function setSetting(key, value) {
   if (!(key in DEFAULTS)) return { settings: settings() };
   settings()[key] = !!value;
   let message = null;
+  if (key === 'smtc') applyShortcuts();
   if (key === 'mediaKeys' || key === 'volumeKeys') {
     const failed = applyShortcuts();
     if (failed.length) {
@@ -290,6 +470,7 @@ function setSetting(key, value) {
   if (key === 'miniEnabled' && !value) hideMini();
   saveState();
   updateTray(true);
+  for (const w of [mainWin, miniWin]) if (w && !w.isDestroyed()) w.webContents.send('settings', settings());
   return { settings: settings(), message };
 }
 
@@ -339,6 +520,20 @@ ipcMain.handle('get-version', () => app.getVersion());
 ipcMain.handle('get-update-status', () => updateStatus);
 ipcMain.on('check-updates', checkForUpdates);
 ipcMain.on('install-update', installUpdate);
+ipcMain.handle('hotkey-status', () => hotkeyFailed);
+ipcMain.handle('check-hotkey', (e, accel) => {
+  // vrij als wij hem al gebruiken voor een scène, of als hij te registreren is
+  if (scenes.some(sc => sc.hotkey === accel) && !hotkeyFailed.includes(accel)) return true;
+  try {
+    if (globalShortcut.isRegistered(accel)) return false;
+    if (!globalShortcut.register(accel, () => {})) return false;
+    globalShortcut.unregister(accel);
+    return true;
+  } catch { return false; }
+});
+ipcMain.handle('run-scene', (e, id) => startScene(id));
+ipcMain.handle('pc-audio-start', (e, groupId) => startPcAudio(groupId));
+ipcMain.handle('pc-audio-status', () => pcStatus);
 
 // ---------------------------------------------------------------- start en afsluiten
 app.on('second-instance', showMainWindow);
@@ -348,6 +543,7 @@ let cleanedUp = false;
 app.on('before-quit', e => {
   quitting = true;
   if (cleanedUp) return;
+  stopCapture();
   // Speakers netjes laten weten dat we geen meldingen meer willen
   e.preventDefault();
   cleanedUp = true;
@@ -364,8 +560,22 @@ app.whenReady().then(async () => {
     configFile: path.join(app.getPath('userData'), 'config.json'),
   });
   base = `http://127.0.0.1:${port}`;
-  sonos.bus.on('state', () => updateTray());
-  sonos.bus.on('selected', () => updateTray());
+  sonos.setPcStream(pcStreamHandler);
+  sonos.bus.on('state', s => {
+    updateTray(); updateThumbar(); trackNotification(s);
+    // pc-geluid loopt niet meer op een speaker: na de idle-tijd stopt het opvangen vanzelf
+    if (pcStatus.active && Date.now() - pcStatus.since > 15000 && !(s.groups || []).some(g => g.source === 'pc')) setPcStatus({ active: false, error: null });
+  });
+  sonos.bus.on('scenes', refreshScenes);
+  session.defaultSession.setDisplayMediaRequestHandler((req, cb) => {
+    // alleen het eigen opvangvenster krijgt het geluid van Windows
+    if (!captureWin || req.frame !== captureWin.webContents.mainFrame) return cb({});
+    desktopCapturer.getSources({ types: ['screen'] })
+      .then(src => cb({ video: src[0], audio: 'loopback' }))
+      .catch(() => cb({}));
+  });
+  sonos.bus.on('selected', () => { updateTray(); updateThumbar(); });
+  scenes = sonos.loadScenes();
   createTray();
   createMain(!START_HIDDEN);
   const failed = applyShortcuts();

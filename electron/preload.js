@@ -6,9 +6,18 @@ contextBridge.exposeInMainWorld('sonosApp', {
   hideMini: () => ipcRenderer.send('hide-mini'),
   getSettings: () => ipcRenderer.invoke('get-settings'),
   setSetting: (key, value) => ipcRenderer.invoke('set-setting', key, !!value),
+  onSettings: cb => ipcRenderer.on('settings', (e, s) => cb(s)),
   getVersion: () => ipcRenderer.invoke('get-version'),
   getUpdateStatus: () => ipcRenderer.invoke('get-update-status'),
   onUpdateStatus: cb => ipcRenderer.on('update-status', (e, s) => cb(s)),
   checkForUpdates: () => ipcRenderer.send('check-updates'),
   installUpdate: () => ipcRenderer.send('install-update'),
+  // scènes
+  runScene: id => ipcRenderer.invoke('run-scene', id),
+  checkHotkey: accel => ipcRenderer.invoke('check-hotkey', accel),
+  getHotkeyStatus: () => ipcRenderer.invoke('hotkey-status'),
+  // pc-geluid naar Sonos
+  startPcAudio: groupId => ipcRenderer.invoke('pc-audio-start', groupId),
+  getPcAudioStatus: () => ipcRenderer.invoke('pc-audio-status'),
+  onPcAudioStatus: cb => ipcRenderer.on('pc-audio-status', (e, s) => cb(s)),
 });

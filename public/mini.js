@@ -83,10 +83,10 @@ function render() {
   } else {
     img.hidden = true;
     img.removeAttribute('src');
-    $('#art-ph').innerHTML = g.source === 'radio' ? ICON.radio : g.source === 'tv' ? ICON.tv : ICON.note;
+    $('#art-ph').innerHTML = g.source === 'radio' ? ICON.radio : g.source === 'tv' ? ICON.tv : g.source === 'pc' ? ICON.pc : ICON.note;
   }
 
-  const live = g.source === 'radio' || g.source === 'tv';
+  const live = g.source === 'radio' || g.source === 'tv' || g.source === 'pc';
   const playing = current('play', isPlaying(g));
   $('#play').innerHTML = playing ? (live ? ICON.stop : ICON.pause) : ICON.play;
   const queue = g.source === 'music' && !g.empty;

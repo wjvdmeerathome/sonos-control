@@ -10,16 +10,23 @@ The interface is in Dutch.
 - Play/pause, next/previous, shuffle, repeat and seeking
 - Group volume and per-room volume, mute
 - Group and ungroup rooms
-- Play Sonos favorites (radio, Spotify playlists, …)
-- Queue: see what's next, jump to a track, remove tracks or clear the queue
+- Play Sonos favorites (radio, Spotify playlists, …): play now, play next or add to the end of the queue; remove favorites
+- Queue: see what's next, jump to a track, drag to reorder, remove tracks, clear the queue or save it as a Sonos playlist
+- Browse Sonos playlists and the music library (shared folders/NAS), and delete Sonos playlists
+- Radio search: find stations (via TuneIn), play them and save them as Sonos favorites
+- Scenes such as "Morning" or "Everything off": group rooms, set the volume and start a favorite in one click, with an optional global hotkey and a tray entry
 - Sleep timer (15 minutes to 1.5 hours)
 - Sound settings per speaker: bass, treble, loudness, plus night mode and speech enhancement on soundbars
-- Alarms: view your Sonos alarms and switch them on or off
+- Alarms: create, edit, delete and switch Sonos alarms on or off
+- **PC audio to Sonos**: play everything you hear on the PC on a Sonos room (about 2 seconds delay, so not for video)
 - System info per speaker (model, software, Wi-Fi band and channel, network traffic), based on the speaker's `/support/review` page
 - **Live updates**: changes made in the Sonos app or on the speaker show up immediately
 - **Mini player**: minimise the window and a small always-on-top player appears (drag it anywhere; scroll for volume)
 - **Tray icon** with playback controls; optionally keeps running when you close the window
 - **Media keys** on your keyboard control Sonos (optionally the volume keys too)
+- **Windows media controls** (optional): Sonos shows up in the Windows volume flyout and lock screen
+- **Taskbar buttons**: previous, play/pause and next in the taskbar thumbnail
+- **Notifications** on a new track (optional)
 - **Start with Windows** (starts hidden in the tray)
 - **Automatic updates** from GitHub releases
 - Keyboard: space = play/pause, ↑/↓ = volume
@@ -40,8 +47,12 @@ Open the gear icon in the app, or right-click the tray icon:
 | Mini player when minimised | on |
 | Media keys control Sonos | on |
 | Volume keys control Sonos | off |
+| Windows media controls | off |
+| Notification on new track | off |
 | Start with Windows | off |
 | Close to tray | on |
+
+Scenes are stored in `%APPDATA%\sonos-control\scenes.json`.
 
 Speakers not found? Create `%APPDATA%\sonos-control\config.json` with fixed IP addresses:
 
@@ -51,7 +62,11 @@ Speakers not found? Create `%APPDATA%\sonos-control\config.json` with fixed IP a
 
 ## How it works
 
-`server.js` finds speakers via SSDP (falling back to a scan of the local /24 subnet on port 1400), talks UPnP/SOAP to them and subscribes to their UPnP events. The windows receive updates over Server-Sent Events. The Electron app (`electron/`) runs that server in-process (port 8421) and adds the windows, tray, media keys and updater.
+`server.js` finds speakers via SSDP (falling back to a scan of the local /24 subnet on port 1400), talks UPnP/SOAP to them and subscribes to their UPnP events. The windows receive updates over Server-Sent Events. The Electron app (`electron/`) runs that server in-process (port 8421) and adds the windows, tray, media keys, notifications, scene hotkeys and updater.
+
+PC audio: a hidden window captures the Windows audio output (loopback), encodes it to MP3 with [lamejs](https://github.com/zhuker/lamejs) and the app serves it on the local network (port 8431, the same port the speakers use for live updates). The speaker plays it as an internet radio stream.
+
+Windows media controls: the main window registers a media session with a silent looping sound that only runs while Sonos is playing, so the PC can still go to sleep.
 
 ## Development
 
@@ -59,6 +74,7 @@ Speakers not found? Create `%APPDATA%\sonos-control\config.json` with fixed IP a
 npm install
 npm start            # run the app
 npm run smoke        # smoke test: main window, live connection, settings, mini player, close to tray
+npx electron test/features.js   # scenes + hotkeys, notifications, PC audio, Windows media controls (mutes the speaker during the test)
 npm run dist         # build the installer in dist/
 ```
 
@@ -72,4 +88,4 @@ The software is provided "as is", without warranty of any kind; use at your own 
 
 ## License
 
-MIT
+MIT. The installer includes [lamejs](https://github.com/zhuker/lamejs) (LGPL-3.0) as an unmodified, separate file for the PC audio feature.

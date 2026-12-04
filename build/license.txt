@@ -11,7 +11,7 @@ Sonos Control is een onafhankelijk project. Het is niet gemaakt door, in opdrach
 Deze software is open source en valt onder de MIT-licentie (zie hieronder). Je mag haar gratis gebruiken, kopiëren, aanpassen en verspreiden, zolang de copyrightvermelding en deze licentie erbij blijven.
 
 3. Wat de software doet
-Sonos Control praat rechtstreeks met Sonos-speakers op je eigen netwerk. Er gaan geen gegevens naar de maker of naar andere partijen, met één uitzondering: de app controleert bij GitHub of er een nieuwe versie is en downloadt die. Albumhoezen worden geladen vanaf de adressen die je speakers opgeven.
+Sonos Control praat rechtstreeks met Sonos-speakers op je eigen netwerk. Er gaan geen gegevens naar de maker. Wel maakt de app verbinding met: GitHub, om te controleren of er een nieuwe versie is en die te downloaden; TuneIn (opml.radiotime.com), alleen als je een radiozender zoekt of afspeelt via "Radio zoeken" (dan gaat je zoekterm daarheen); en de adressen die je speakers opgeven voor albumhoezen. Met "Pc-geluid" wordt het geluid van je pc alleen binnen je eigen netwerk naar je speaker gestuurd.
 
 4. Geen garantie en geen aansprakelijkheid
 De software wordt geleverd "zoals ze is", zonder enige garantie. De maker is niet aansprakelijk voor schade die voortkomt uit het gebruik ervan, waaronder storingen aan of instellingen van je Sonos-systeem (zoals volume, wachtrij, groepen, klank en wekkers). Gebruik is op eigen risico.
@@ -28,12 +28,16 @@ Sonos Control is an independent project. It is not made by, on behalf of, in coo
 This software is open source under the MIT License (below). You may use, copy, modify and distribute it free of charge, provided the copyright notice and this license are kept.
 
 3. What the software does
-Sonos Control talks directly to Sonos speakers on your own network. No data is sent to the author or any other party, with one exception: the app checks GitHub for new versions and downloads them. Album art is loaded from the addresses your speakers provide.
+Sonos Control talks directly to Sonos speakers on your own network. No data is sent to the author. The app does connect to: GitHub, to check for and download new versions; TuneIn (opml.radiotime.com), only when you search for or play a station via "Radio zoeken" (your search term is sent there); and the addresses your speakers provide for album art. "Pc-geluid" (PC audio) sends your PC's sound only within your own network to your speaker.
 
 4. No warranty and no liability
 The software is provided "as is", without warranty of any kind. The author is not liable for any damage arising from its use, including malfunctions or settings of your Sonos system (such as volume, queue, groups, sound and alarms). Use at your own risk.
 
 By clicking "I Agree" you accept these terms.
+
+
+THIRD-PARTY SOFTWARE
+The installer includes lamejs (https://github.com/zhuker/lamejs), licensed under the GNU Lesser General Public License v3.0, as an unmodified, separate file. You may replace it with another version.
 
 
 MIT LICENSE

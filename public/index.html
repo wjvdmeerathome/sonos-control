@@ -85,13 +85,25 @@
 
           <div class="card wide" id="queue-card">
             <h2>Wachtrij <span id="queue-count" class="count"></span>
-              <button id="queue-clear" class="link-btn">wissen</button></h2>
+              <span class="h-actions"><button id="queue-save" class="link-btn" hidden>opslaan als playlist</button>
+              <button id="queue-clear" class="link-btn">wissen</button></span></h2>
             <div id="queue" class="queue"></div>
           </div>
 
           <div class="card wide">
-            <h2>Sonos-favorieten <button id="fav-refresh" class="link-btn">vernieuwen</button></h2>
+            <h2>Sonos-favorieten
+              <span class="h-actions">
+                <button id="browse-btn" class="btn-secondary small" type="button"></button>
+                <button id="radio-btn" class="btn-secondary small" type="button"></button>
+                <button id="pc-btn" class="btn-secondary small" type="button" hidden></button>
+                <button id="fav-refresh" class="link-btn">vernieuwen</button>
+              </span></h2>
             <div id="favorites" class="favs"></div>
+          </div>
+
+          <div class="card" id="scenes-card">
+            <h2>Scènes <span class="h-actions"><button id="scene-new" class="link-btn">nieuwe scène</button></span></h2>
+            <div id="scenes"></div>
           </div>
 
           <div class="card" id="eq-card">
@@ -100,7 +112,7 @@
           </div>
 
           <div class="card" id="alarms-card">
-            <h2>Wekkers</h2>
+            <h2>Wekkers <span class="h-actions"><button id="alarm-new" class="link-btn">nieuwe wekker</button></span></h2>
             <div id="alarms"></div>
           </div>
         </div>
@@ -122,6 +134,14 @@
       <label class="switch-row">
         <span>Volumetoetsen bedienen Sonos<small>Let op: ze regelen dan niet meer het volume van de pc</small></span>
         <input type="checkbox" class="switch" data-setting="volumeKeys">
+      </label>
+      <label class="switch-row">
+        <span>Windows-mediabediening<small>Sonos verschijnt bij het volume-pop-up en het vergrendelscherm van Windows; de mediatoetsen gaan dan via Windows</small></span>
+        <input type="checkbox" class="switch" data-setting="smtc">
+      </label>
+      <label class="switch-row">
+        <span>Melding bij nieuw nummer<small>Alleen als de app niet op de voorgrond staat</small></span>
+        <input type="checkbox" class="switch" data-setting="notifications">
       </label>
       <label class="switch-row">
         <span>Starten met Windows<small>Start verborgen in het systeemvak</small></span>
@@ -149,6 +169,100 @@
     </form>
   </dialog>
 
+  <dialog id="browse-dlg" class="dialog wide-dialog">
+    <form method="dialog">
+      <h2><button type="button" id="browse-back" class="icon-btn small" aria-label="Terug" hidden></button><span id="browse-title">Bladeren</span></h2>
+      <div id="browse-body" class="list-body"></div>
+      <div class="dialog-actions"><button class="btn-primary">Sluiten</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="radio-dlg" class="dialog wide-dialog">
+    <form method="dialog" id="radio-form">
+      <h2>Radio zoeken</h2>
+      <div class="search-row">
+        <input type="search" id="radio-q" class="input" placeholder="Zender, plaats of genre" aria-label="Zoeken" autocomplete="off">
+        <button type="submit" id="radio-go" class="btn-primary" value="search">Zoeken</button>
+      </div>
+      <div id="radio-body" class="list-body"><p class="muted">Zoek op naam van de zender, bijvoorbeeld "NPO Radio 2" of "jazz". Gegevens via TuneIn.</p></div>
+      <div class="dialog-actions"><button class="btn-secondary" value="close" formnovalidate>Sluiten</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="alarm-dlg" class="dialog">
+    <form method="dialog" id="alarm-form">
+      <h2 id="alarm-dlg-title">Wekker</h2>
+      <div class="form-grid">
+        <label>Tijd<input type="time" id="al-time" class="input" required></label>
+        <label>Kamer<select id="al-room" class="input"></select></label>
+        <div class="full">Dagen
+          <div id="al-days" class="day-chips"></div>
+        </div>
+        <label class="full">Geluid<select id="al-source" class="input"></select></label>
+        <label><span>Volume <span id="al-vol-val"></span></span><input type="range" id="al-volume" min="0" max="100"></label>
+        <label>Speelduur<select id="al-duration" class="input">
+          <option value="">Tot je hem stopt</option>
+          <option value="00:15:00">15 minuten</option>
+          <option value="00:30:00">30 minuten</option>
+          <option value="01:00:00">1 uur</option>
+          <option value="02:00:00">2 uur</option>
+        </select></label>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="alarm-delete" class="btn-danger">Verwijderen</button>
+        <span class="spacer"></span>
+        <button class="btn-secondary" value="cancel" formnovalidate>Annuleren</button>
+        <button class="btn-primary" value="save">Opslaan</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="scene-dlg" class="dialog">
+    <form method="dialog" id="scene-form">
+      <h2 id="scene-dlg-title">Scène</h2>
+      <div class="form-grid">
+        <label class="full">Naam<input id="sc-name" class="input" maxlength="40" required placeholder="Bijvoorbeeld Ochtend"></label>
+        <div class="full">Wat moet er gebeuren?
+          <div class="seg">
+            <label><input type="radio" name="sc-action" value="play" checked> Kamers afspelen</label>
+            <label><input type="radio" name="sc-action" value="pause-all"> Alles pauzeren</label>
+          </div>
+        </div>
+        <div class="full sc-play"><span>Kamers <small>(de eerste is de hoofdspeaker)</small></span>
+          <div id="sc-rooms" class="chips"></div>
+        </div>
+        <label class="full sc-play">Favoriet<select id="sc-fav" class="input"></select></label>
+        <label class="full sc-play"><span><input type="checkbox" id="sc-setvol"> Volume instellen op <span id="sc-vol-val"></span></span>
+          <input type="range" id="sc-volume" min="0" max="100" value="20"></label>
+        <div class="full" id="sc-hotkey-row">Sneltoets
+          <div class="search-row">
+            <input id="sc-hotkey" class="input" readonly placeholder="Klik en druk een toetscombinatie">
+            <button type="button" id="sc-hotkey-clear" class="btn-secondary">Wissen</button>
+          </div>
+          <small id="sc-hotkey-msg" class="muted"></small>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="scene-delete" class="btn-danger">Verwijderen</button>
+        <span class="spacer"></span>
+        <button class="btn-secondary" value="cancel" formnovalidate>Annuleren</button>
+        <button class="btn-primary" value="save">Opslaan</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="prompt-dlg" class="dialog">
+    <form method="dialog">
+      <h2 id="prompt-title"></h2>
+      <input id="prompt-input" class="input" maxlength="100" required>
+      <div class="dialog-actions">
+        <button class="btn-secondary" value="cancel" formnovalidate>Annuleren</button>
+        <button class="btn-primary" value="ok">Opslaan</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="ctx-menu" class="menu floating" role="menu" hidden></div>
   <div id="toast" class="toast" hidden></div>
   <script src="/icons.js"></script>
   <script src="/app.js"></script>
