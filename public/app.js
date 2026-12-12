@@ -268,6 +268,7 @@ function renderPlayer(g) {
   $('#mute').innerHTML = muted ? ICON.muted : ICON.vol;
   $('#mute').classList.toggle('on', !!muted);
 
+  renderNowActions(g);
   renderMembers(g);
   renderGrouping(g);
   renderQueueHighlight(g);
@@ -450,6 +451,7 @@ function tick() {
   $('#sleep').classList.toggle('on', !!left);
   $('#sleep').title = left ? `Slaaptimer: stopt over ${fmt(left)}` : 'Slaaptimer';
   $('#sleep-off').hidden = !left;
+  lyricsTick(pos);
 }
 setInterval(tick, 500);
 
@@ -788,9 +790,122 @@ $('#next').innerHTML = ICON.next;
 $('#shuffle').innerHTML = ICON.shuffle;
 $('#sleep').innerHTML = ICON.moon;
 $('#browse-btn').innerHTML = ICON.folder + 'Bladeren';
+$('#lyrics-btn').innerHTML = ICON.lyrics + 'Songtekst';
+$('#video-btn').innerHTML = ICON.video + 'Videoclip';
 $('#radio-btn').innerHTML = ICON.radio + 'Radio zoeken';
 $('#pc-btn').innerHTML = ICON.pc + 'Pc-geluid';
 $('#browse-back').innerHTML = ICON.back;
+
+// ------------------------------------------------------------------ Songtekst en videoclip
+// Songteksten komen van LRCLIB (via de server). Met tijden per regel loopt de tekst mee
+// met het nummer; bij radio of zonder tijden staat de gewone tekst er.
+let lyricsOn = localStorage.getItem('sonos.lyrics') === '1';
+let lyricsKey = null;
+let lyrics = null;        // { found, synced, plain, ... } of { loading } of { error }
+let lyricsLine = -1;
+let lyricsUserScroll = 0;
+const trackInfo = g => (g && !g.empty && !g.error && ['music', 'radio'].includes(g.source) && g.track.title && g.track.artist ? g.track : null);
+
+function renderNowActions(g) {
+  const t = trackInfo(g);
+  const lb = $('#lyrics-btn');
+  lb.classList.toggle('on', lyricsOn);
+  lb.setAttribute('aria-pressed', lyricsOn);
+  const v = $('#video-btn');
+  v.hidden = !t;
+  if (t) {
+    v.href = 'https://www.youtube.com/results?search_query=' + enc(`${t.artist} ${t.title} official video`);
+    v.title = `Videoclip van "${t.title}" zoeken op YouTube`;
+  }
+  if (lyricsOn) loadLyrics(g);
+}
+
+async function loadLyrics(g) {
+  $('#lyrics-card').hidden = !lyricsOn;
+  if (!lyricsOn) return;
+  const t = trackInfo(g);
+  const key = t ? `${t.artist}|${t.title}` : '';
+  if (key === lyricsKey) return;
+  lyricsKey = key;
+  lyricsLine = -1;
+  if (!t) { lyrics = { none: true }; renderLyrics(); return; }
+  lyrics = { loading: true };
+  renderLyrics();
+  try {
+    const r = await api(`lyrics?${new URLSearchParams({ artist: t.artist, title: t.title, album: t.album || '', duration: t.duration || '' })}`);
+    if (key !== lyricsKey) return;
+    lyrics = r;
+  } catch (e) {
+    if (key !== lyricsKey) return;
+    lyrics = { error: e.message };
+  }
+  renderLyrics();
+}
+
+function renderLyrics() {
+  const el = $('#lyrics');
+  const g = currentGroup();
+  const t = trackInfo(g);
+  const live = !g || !g.track || !g.track.duration; // radio: geen positie, dus niet meelopen
+  $('#lyrics-sub').textContent = t ? `${t.title} — ${t.artist}` : '';
+  el.className = 'lyrics';
+  if (!lyrics || lyrics.none) { el.innerHTML = '<p class="muted">Geen nummer met titel en artiest om een songtekst bij te zoeken.</p>'; return; }
+  if (lyrics.loading) { el.innerHTML = '<p class="muted">Songtekst zoeken…</p>'; return; }
+  if (lyrics.error) { el.innerHTML = `<p class="muted">Songtekst ophalen mislukt: ${esc(lyrics.error)}</p>`; return; }
+  if (!lyrics.found) { el.innerHTML = '<p class="muted">Geen songtekst gevonden voor dit nummer.</p>'; return; }
+  if (lyrics.instrumental) { el.innerHTML = '<p class="muted">Instrumentaal nummer.</p>'; return; }
+  if (lyrics.synced && lyrics.synced.length && !live) {
+    el.classList.add('synced');
+    el.innerHTML = lyrics.synced.map((l, i) => (l.text ? `<div class="ln" data-i="${i}" data-t="${l.t}">${esc(l.text)}</div>` : `<div class="ln gap" data-i="${i}"></div>`)).join('');
+    el.scrollTop = 0;
+    lyricsTick(prog.pos);
+  } else {
+    el.classList.add('plain');
+    el.innerHTML = String(lyrics.plain || '').split('\n').map(l => (l.trim() ? `<div class="ln">${esc(l)}</div>` : '<div class="ln gap"></div>')).join('');
+  }
+}
+
+function lyricsTick(pos) {
+  if (!lyricsOn || !lyrics || !lyrics.synced) return;
+  const el = $('#lyrics');
+  if (!el.classList.contains('synced')) return;
+  const L = lyrics.synced;
+  let i = -1;
+  for (let k = 0; k < L.length && L[k].t <= pos + 0.25; k++) i = k;
+  if (i === lyricsLine) return;
+  lyricsLine = i;
+  el.querySelectorAll('.ln').forEach(n => {
+    const k = +n.dataset.i;
+    n.classList.toggle('now', k === i);
+    n.classList.toggle('past', k < i);
+  });
+  const cur = el.querySelector('.ln.now');
+  // meescrollen, behalve als de gebruiker net zelf heeft gescrold
+  if (cur && Date.now() - lyricsUserScroll > 4000) el.scrollTop = cur.offsetTop - el.offsetTop - el.clientHeight / 2 + cur.offsetHeight / 2;
+}
+
+function setLyrics(on) {
+  lyricsOn = on;
+  localStorage.setItem('sonos.lyrics', on ? '1' : '0');
+  lyricsKey = null;
+  const g = currentGroup();
+  renderNowActions(g);
+  $('#lyrics-card').hidden = !on;
+  if (on) $('#lyrics-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+$('#lyrics-btn').addEventListener('click', () => setLyrics(!lyricsOn));
+$('#lyrics-close').addEventListener('click', () => setLyrics(false));
+$('#lyrics').addEventListener('wheel', () => { lyricsUserScroll = Date.now(); }, { passive: true });
+$('#lyrics').addEventListener('touchmove', () => { lyricsUserScroll = Date.now(); }, { passive: true });
+// op een regel klikken = naar dat moment in het nummer springen
+$('#lyrics').addEventListener('click', e => {
+  const ln = e.target.closest('.ln[data-t]');
+  if (!ln || !$('#lyrics').classList.contains('synced')) return;
+  const t = Math.max(0, Math.floor(+ln.dataset.t));
+  lyricsUserScroll = 0;
+  prog = { ...prog, pos: t, at: Date.now() };
+  act(`group/${enc(selected)}/seek`, { position: t });
+});
 
 // ------------------------------------------------------------------ Contextmenu en invoervenster
 function openMenu(anchor, items) {

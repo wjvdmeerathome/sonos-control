@@ -408,4 +408,16 @@ a.link-btn { margin-left: 0; display: inline-block; }
 #sc-hotkey { cursor: pointer; }
 #sc-hotkey.recording { outline: 2px solid var(--accent); }
 
+/* ---------------- 1.3: songtekst en videoclip */
+.now-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+a.btn-secondary { color: var(--text); text-decoration: none; }
+.lyrics { max-height: 380px; overflow-y: auto; padding: 4px 2px 40px; scroll-behavior: smooth; line-height: 1.55; }
+.lyrics .ln { font-size: 17px; padding: 3px 0; color: var(--muted); transition: color .2s, transform .2s; transform-origin: left center; white-space: pre-wrap; }
+.lyrics.synced .ln.past { color: #8c8d94; }
+.lyrics.synced .ln.now { color: var(--text); font-weight: 600; transform: scale(1.03); }
+.lyrics.synced .ln { cursor: pointer; }
+.lyrics.plain .ln { color: var(--text); font-size: 15px; }
+.lyrics .ln.gap { height: 12px; }
+.lyrics-credit { color: var(--muted); font-size: 11px; margin: 6px 0 0; }
+.lyrics-credit a { color: var(--muted); }
 [hidden] { display: none !important; }

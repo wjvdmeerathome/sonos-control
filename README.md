@@ -18,6 +18,8 @@ The interface is in Dutch.
 - Sleep timer (15 minutes to 1.5 hours)
 - Sound settings per speaker: bass, treble, loudness, plus night mode and speech enhancement on soundbars
 - Alarms: create, edit, delete and switch Sonos alarms on or off
+- **Lyrics** for the current track (via [LRCLIB](https://lrclib.net)), scrolling along with the music when timed lyrics are available; click a line to jump there
+- **Music video**: one click searches the current track on YouTube in your browser
 - **PC audio to Sonos**: play everything you hear on the PC on a Sonos room (about 2 seconds delay, so not for video)
 - System info per speaker (model, software, Wi-Fi band and channel, network traffic), based on the speaker's `/support/review` page
 - **Live updates**: changes made in the Sonos app or on the speaker show up immediately

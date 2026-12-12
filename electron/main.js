@@ -17,7 +17,9 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
   process.exit(0);
 }
-app.setAppUserModelId('nl.wjvdmeer.sonos-control');
+// De ontwikkelversie (electron.exe) krijgt een eigen ID; anders koppelt Windows het
+// Electron-icoon aan de geïnstalleerde app in de taakbalk.
+app.setAppUserModelId(app.isPackaged ? 'nl.wjvdmeer.sonos-control' : 'nl.wjvdmeer.sonos-control.dev');
 
 let base = null;
 let mainWin = null;

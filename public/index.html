@@ -37,6 +37,10 @@
             <h1 id="title"></h1>
             <div id="artist" class="artist"></div>
             <div id="album" class="album"></div>
+            <div class="now-actions">
+              <button id="lyrics-btn" class="btn-secondary small" type="button" aria-pressed="false"></button>
+              <a id="video-btn" class="btn-secondary small" target="_blank" rel="noopener" hidden></a>
+            </div>
 
             <div class="progress" id="progress-wrap">
               <span id="pos">0:00</span>
@@ -74,6 +78,12 @@
         </div>
 
         <div class="panels">
+          <div class="card wide" id="lyrics-card" hidden>
+            <h2>Songtekst <span id="lyrics-sub" class="count"></span>
+              <span class="h-actions"><button id="lyrics-close" class="link-btn">verbergen</button></span></h2>
+            <div id="lyrics" class="lyrics"></div>
+            <p class="lyrics-credit">Songteksten via <a href="https://lrclib.net" target="_blank" rel="noopener">LRCLIB</a></p>
+          </div>
           <div class="card" id="members-card">
             <h2>Volume per kamer</h2>
             <div id="members"></div>

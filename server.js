@@ -602,17 +602,83 @@ async function deletePlaylist(id) {
 // ---------------------------------------------------------------- Radio zoeken (TuneIn)
 // Zoekt via de openbare TuneIn-API en speelt de stream rechtstreeks af (x-rincon-mp3radio),
 // zodat er geen TuneIn-account of -dienst in Sonos nodig is.
-function getJson(url, timeout = 8000) {
+const USER_AGENT = 'SonosControl (https://github.com/wjvdmeerathome/sonos-control)';
+function getJson(url, timeout = 8000, name = 'TuneIn', allow404 = false) {
   return new Promise((resolve, reject) => {
-    const req = https.get(url, { timeout, headers: { 'User-Agent': 'SonosControl/1.0', Accept: 'application/json' } }, res => {
+    const req = https.get(url, { timeout, headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' } }, res => {
       let d = '';
       res.setEncoding('utf8');
       res.on('data', c => { d += c; if (d.length > 2e6) req.destroy(); });
-      res.on('end', () => { try { resolve(JSON.parse(d)); } catch { reject(new Error('Ongeldig antwoord van TuneIn')); } });
+      res.on('end', () => {
+        if (allow404 && res.statusCode === 404) return resolve(null);
+        if (res.statusCode >= 400) return reject(new Error(`${name} gaf een fout (${res.statusCode})`));
+        try { resolve(JSON.parse(d)); } catch { reject(new Error(`Ongeldig antwoord van ${name}`)); }
+      });
     });
-    req.on('timeout', () => req.destroy(new Error('TuneIn reageert niet')));
+    req.on('timeout', () => req.destroy(new Error(`${name} reageert niet`)));
     req.on('error', reject);
   });
+}
+
+// ---------------------------------------------------------------- Songteksten (LRCLIB, gratis en zonder account)
+const LRCLIB = 'https://lrclib.net/api';
+const lyricsCache = new Map();
+// Toevoegingen als "- Remastered 2011", "(feat. X)" of "[Live]" maken het zoeken lastig
+function cleanTitle(t) {
+  return String(t || '')
+    .replace(/\s*[([][^)\]]*(feat\.?|ft\.|with |remaster|live|version|edit|mix|mono|stereo|deluxe|bonus)[^)\]]*[)\]]/gi, '')
+    .replace(/\s+-\s+.*(remaster|version|edit|mix|live|mono|stereo|single|radio|bonus).*$/i, '')
+    .trim();
+}
+const cleanArtist = a => String(a || '').split(/\s*(?:,|&| feat\.? | ft\. | x | with )\s*/i)[0].trim();
+const norm = x => String(x || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+
+function parseLrc(lrc) {
+  const lines = [];
+  for (const row of String(lrc || '').split(/\r?\n/)) {
+    const stamps = [...row.matchAll(/\[(\d+):(\d+(?:[.,]\d+)?)\]/g)];
+    if (!stamps.length) continue;
+    const text = row.replace(/\[[^\]]*\]/g, '').trim();
+    for (const m of stamps) lines.push({ t: +m[1] * 60 + parseFloat(m[2].replace(',', '.')), text });
+  }
+  return lines.sort((a, b) => a.t - b.t);
+}
+
+async function getLyrics({ artist, title, album, duration }) {
+  const a = cleanArtist(artist), t = cleanTitle(title);
+  if (!a || !t) return { found: false };
+  const key = norm(a) + '|' + norm(t);
+  if (lyricsCache.has(key)) return lyricsCache.get(key);
+  const dur = Math.round(+duration || 0);
+  const q = new URLSearchParams({ artist_name: a, track_name: t });
+  let hit = null;
+  if (album) q.set('album_name', album);
+  if (dur) {
+    q.set('duration', dur);
+    hit = await getJson(`${LRCLIB}/get?${q}`, 8000, 'LRCLIB', true).catch(() => null);
+  }
+  if (!hit || (!hit.syncedLyrics && !hit.plainLyrics && !hit.instrumental)) {
+    const list = await getJson(`${LRCLIB}/search?${new URLSearchParams({ artist_name: a, track_name: t })}`, 8000, 'LRCLIB');
+    const ok = (list || []).filter(x => x && (x.syncedLyrics || x.plainLyrics || x.instrumental) && norm(x.artistName).includes(norm(a).split(' ')[0]));
+    // het best passende: zelfde titel, lengte het dichtst bij, liefst met tijden per regel
+    ok.sort((x, y) => {
+      const sc = r => (norm(r.trackName) === norm(t) ? 0 : 50) + (dur && r.duration ? Math.abs(r.duration - dur) : 10) + (r.syncedLyrics ? 0 : 5);
+      return sc(x) - sc(y);
+    });
+    hit = ok[0] || null;
+    if (hit && dur && hit.duration && Math.abs(hit.duration - dur) > 20 && hit.syncedLyrics) hit = { ...hit, syncedLyrics: null }; // andere versie: tijden kloppen niet
+  }
+  const res = !hit ? { found: false }
+    : {
+      found: true,
+      instrumental: !!hit.instrumental,
+      artist: hit.artistName, title: hit.trackName,
+      synced: hit.syncedLyrics ? parseLrc(hit.syncedLyrics) : null,
+      plain: hit.plainLyrics || (hit.syncedLyrics ? parseLrc(hit.syncedLyrics).map(l => l.text).join('\n') : ''),
+    };
+  if (lyricsCache.size > 300) lyricsCache.clear();
+  lyricsCache.set(key, res);
+  return res;
 }
 const TUNEIN = 'https://opml.radiotime.com';
 const radioCache = new Map();
@@ -1198,6 +1264,10 @@ async function handleApi(req, res, url) {
     }
     if (req.method === 'GET' && parts[0] === 'player' && parts[2] === 'eq') {
       return send(res, 200, await getEq(parts[1]));
+    }
+    if (req.method === 'GET' && parts[0] === 'lyrics') {
+      const p = url.searchParams;
+      return send(res, 200, await getLyrics({ artist: p.get('artist'), title: p.get('title'), album: p.get('album'), duration: p.get('duration') }));
     }
     if (req.method === 'GET' && parts[0] === 'radio' && parts[1] === 'search') {
       return send(res, 200, await searchRadio(url.searchParams.get('q')));
