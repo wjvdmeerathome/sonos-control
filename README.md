@@ -18,8 +18,9 @@ The interface is in Dutch.
 - Sleep timer (15 minutes to 1.5 hours)
 - Sound settings per speaker: bass, treble, loudness, plus night mode and speech enhancement on soundbars
 - Alarms: create, edit, delete and switch Sonos alarms on or off
-- **Lyrics** for the current track (via [LRCLIB](https://lrclib.net)), scrolling along with the music when timed lyrics are available; click a line to jump there
-- **Music video**: one click searches the current track on YouTube in your browser
+- **Lyrics** for the current track (via [LRCLIB](https://lrclib.net)), scrolling along with the music when timed lyrics are available; click a line to jump there. Choose how to show them: below the player, over the album art, full screen, and/or the current line in the mini player
+- **Music videos in the app**: the official clip (found via Wikidata, or via the YouTube Data API with your own free key) plays muted alongside Sonos and pauses when Sonos pauses. No clip found? Search YouTube in a separate, muted window
+- **Artist info**: click the artist name for a photo, biography (Wikipedia), members, genres, popular tracks, similar artists, links and concerts. Upcoming concerts appear in the app with your own free Ticketmaster key; otherwise there are links to Songkick, Bandsintown and Ticketmaster
 - **PC audio to Sonos**: play everything you hear on the PC on a Sonos room (about 2 seconds delay, so not for video)
 - System info per speaker (model, software, Wi-Fi band and channel, network traffic), based on the speaker's `/support/review` page
 - **Live updates**: changes made in the Sonos app or on the speaker show up immediately
@@ -54,7 +55,7 @@ Open the gear icon in the app, or right-click the tray icon:
 | Start with Windows | off |
 | Close to tray | on |
 
-Scenes are stored in `%APPDATA%\sonos-control\scenes.json`.
+Scenes are stored in `%APPDATA%\sonos-control\scenes.json`, optional API keys (YouTube, Ticketmaster) in `prefs.json` in the same folder.
 
 Speakers not found? Create `%APPDATA%\sonos-control\config.json` with fixed IP addresses:
 
@@ -76,6 +77,7 @@ Windows media controls: the main window registers a media session with a silent 
 npm install
 npm start            # run the app
 npm run smoke        # smoke test: main window, live connection, settings, mini player, close to tray
+npx electron test/media.js      # lyrics display modes, video player, artist info, mini player lyric line (plays nothing)
 npx electron test/features.js   # scenes + hotkeys, notifications, PC audio, Windows media controls (mutes the speaker during the test)
 npm run dist         # build the installer in dist/
 ```

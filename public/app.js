@@ -792,37 +792,58 @@ $('#sleep').innerHTML = ICON.moon;
 $('#browse-btn').innerHTML = ICON.folder + 'Bladeren';
 $('#lyrics-btn').innerHTML = ICON.lyrics + 'Songtekst';
 $('#video-btn').innerHTML = ICON.video + 'Videoclip';
+$('#lf-close').innerHTML = ICON.close;
+$('#lf-mode').innerHTML = ICON.lyrics;
 $('#radio-btn').innerHTML = ICON.radio + 'Radio zoeken';
 $('#pc-btn').innerHTML = ICON.pc + 'Pc-geluid';
 $('#browse-back').innerHTML = ICON.back;
 
-// ------------------------------------------------------------------ Songtekst en videoclip
+// ------------------------------------------------------------------ Songtekst, videoclip en artiestinfo
 // Songteksten komen van LRCLIB (via de server). Met tijden per regel loopt de tekst mee
 // met het nummer; bij radio of zonder tijden staat de gewone tekst er.
+// Weergaven: onder de speler (kaart), op de hoes, of volledig scherm; plus optioneel
+// de huidige regel in de mini-speler.
 let lyricsOn = localStorage.getItem('sonos.lyrics') === '1';
+let lyricsMode = localStorage.getItem('sonos.lyricsMode') || 'card';
+let lyricsMini = localStorage.getItem('sonos.lyricsMini') === '1';
 let lyricsKey = null;
 let lyrics = null;        // { found, synced, plain, ... } of { loading } of { error }
 let lyricsLine = -1;
 let lyricsUserScroll = 0;
 const trackInfo = g => (g && !g.empty && !g.error && ['music', 'radio'].includes(g.source) && g.track.title && g.track.artist ? g.track : null);
+const lyricsEl = () => (lyricsMode === 'art' ? $('#art-lyrics') : lyricsMode === 'full' ? $('#full-lyrics') : $('#lyrics'));
 
 function renderNowActions(g) {
   const t = trackInfo(g);
   const lb = $('#lyrics-btn');
   lb.classList.toggle('on', lyricsOn);
   lb.setAttribute('aria-pressed', lyricsOn);
-  const v = $('#video-btn');
-  v.hidden = !t;
-  if (t) {
-    v.href = 'https://www.youtube.com/results?search_query=' + enc(`${t.artist} ${t.title} official video`);
-    v.title = `Videoclip van "${t.title}" zoeken op YouTube`;
-  }
+  lb.title = lyricsOn ? 'Weergave van de songtekst kiezen of uitzetten' : 'Songtekst tonen';
+  const vb = $('#video-btn');
+  vb.hidden = !t;
+  vb.classList.toggle('on', videoOn);
+  vb.setAttribute('aria-pressed', videoOn);
+  // artiest aanklikbaar voor meer informatie
+  const ar = $('#artist');
+  const clickable = !!(t && t.artist);
+  ar.classList.toggle('artist-link', clickable);
+  if (clickable) { ar.setAttribute('role', 'button'); ar.tabIndex = 0; ar.title = `Meer over ${t.artist}`; }
+  else { ar.removeAttribute('role'); ar.removeAttribute('tabindex'); ar.title = ''; }
+  applyLyricsVisibility();
   if (lyricsOn) loadLyrics(g);
+  if (videoOn) loadVideo(g);
+  syncVideoPlayback(g);
+  if (lyricsOn && lyricsMode === 'full') renderFullHeader(g);
+}
+
+function applyLyricsVisibility() {
+  $('#lyrics-card').hidden = !(lyricsOn && lyricsMode === 'card');
+  $('#art-lyrics').hidden = !(lyricsOn && lyricsMode === 'art');
+  $('#lyrics-full').hidden = !(lyricsOn && lyricsMode === 'full');
+  document.body.classList.toggle('no-scroll', lyricsOn && lyricsMode === 'full');
 }
 
 async function loadLyrics(g) {
-  $('#lyrics-card').hidden = !lyricsOn;
-  if (!lyricsOn) return;
   const t = trackInfo(g);
   const key = t ? `${t.artist}|${t.title}` : '';
   if (key === lyricsKey) return;
@@ -843,31 +864,36 @@ async function loadLyrics(g) {
 }
 
 function renderLyrics() {
-  const el = $('#lyrics');
+  for (const el of [$('#lyrics'), $('#art-lyrics'), $('#full-lyrics')]) if (el !== lyricsEl()) el.innerHTML = '';
+  const el = lyricsEl();
+  const base = el.id === 'art-lyrics' ? 'lyrics art-lyrics' : el.id === 'full-lyrics' ? 'lyrics full-lyrics' : 'lyrics';
   const g = currentGroup();
   const t = trackInfo(g);
   const live = !g || !g.track || !g.track.duration; // radio: geen positie, dus niet meelopen
   $('#lyrics-sub').textContent = t ? `${t.title} — ${t.artist}` : '';
-  el.className = 'lyrics';
-  if (!lyrics || lyrics.none) { el.innerHTML = '<p class="muted">Geen nummer met titel en artiest om een songtekst bij te zoeken.</p>'; return; }
-  if (lyrics.loading) { el.innerHTML = '<p class="muted">Songtekst zoeken…</p>'; return; }
-  if (lyrics.error) { el.innerHTML = `<p class="muted">Songtekst ophalen mislukt: ${esc(lyrics.error)}</p>`; return; }
-  if (!lyrics.found) { el.innerHTML = '<p class="muted">Geen songtekst gevonden voor dit nummer.</p>'; return; }
-  if (lyrics.instrumental) { el.innerHTML = '<p class="muted">Instrumentaal nummer.</p>'; return; }
+  el.className = base;
+  lyricsLine = -1;
+  const msg = m => { el.innerHTML = `<p class="muted">${m}</p>`; };
+  if (!lyrics || lyrics.none) return msg('Geen nummer met titel en artiest om een songtekst bij te zoeken.');
+  if (lyrics.loading) return msg('Songtekst zoeken…');
+  if (lyrics.error) return msg(`Songtekst ophalen mislukt: ${esc(lyrics.error)}`);
+  if (!lyrics.found) return msg('Geen songtekst gevonden voor dit nummer.');
+  if (lyrics.instrumental) return msg('Instrumentaal nummer.');
   if (lyrics.synced && lyrics.synced.length && !live) {
     el.classList.add('synced');
     el.innerHTML = lyrics.synced.map((l, i) => (l.text ? `<div class="ln" data-i="${i}" data-t="${l.t}">${esc(l.text)}</div>` : `<div class="ln gap" data-i="${i}"></div>`)).join('');
     el.scrollTop = 0;
-    lyricsTick(prog.pos);
+    lyricsTick(prog.pos + (prog.playing ? (Date.now() - prog.at) / 1000 : 0));
   } else {
     el.classList.add('plain');
     el.innerHTML = String(lyrics.plain || '').split('\n').map(l => (l.trim() ? `<div class="ln">${esc(l)}</div>` : '<div class="ln gap"></div>')).join('');
+    el.scrollTop = 0;
   }
 }
 
 function lyricsTick(pos) {
   if (!lyricsOn || !lyrics || !lyrics.synced) return;
-  const el = $('#lyrics');
+  const el = lyricsEl();
   if (!el.classList.contains('synced')) return;
   const L = lyrics.synced;
   let i = -1;
@@ -876,42 +902,273 @@ function lyricsTick(pos) {
   lyricsLine = i;
   el.querySelectorAll('.ln').forEach(n => {
     const k = +n.dataset.i;
-    n.classList.toggle('now', k === i);
-    n.classList.toggle('past', k < i);
+    n.classList.toggle('ln-now', k === i);
+    n.classList.toggle('ln-past', k < i);
   });
-  const cur = el.querySelector('.ln.now');
+  const cur = el.querySelector('.ln.ln-now');
   // meescrollen, behalve als de gebruiker net zelf heeft gescrold
-  if (cur && Date.now() - lyricsUserScroll > 4000) el.scrollTop = cur.offsetTop - el.offsetTop - el.clientHeight / 2 + cur.offsetHeight / 2;
+  if (cur && Date.now() - lyricsUserScroll > 4000) el.scrollTo({ top: cur.offsetTop - el.clientHeight / 2 + cur.offsetHeight / 2, behavior: 'smooth' });
 }
 
-function setLyrics(on) {
+function setLyrics(on, mode) {
   lyricsOn = on;
+  if (mode) { lyricsMode = mode; localStorage.setItem('sonos.lyricsMode', mode); }
   localStorage.setItem('sonos.lyrics', on ? '1' : '0');
   lyricsKey = null;
-  const g = currentGroup();
-  renderNowActions(g);
-  $('#lyrics-card').hidden = !on;
-  if (on) $('#lyrics-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  renderNowActions(currentGroup());
+  if (on && lyricsMode === 'card') $('#lyrics-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  if (on && lyricsMode === 'full') $('#lf-close').focus();
 }
-$('#lyrics-btn').addEventListener('click', () => setLyrics(!lyricsOn));
-$('#lyrics-close').addEventListener('click', () => setLyrics(false));
-$('#lyrics').addEventListener('wheel', () => { lyricsUserScroll = Date.now(); }, { passive: true });
-$('#lyrics').addEventListener('touchmove', () => { lyricsUserScroll = Date.now(); }, { passive: true });
-// op een regel klikken = naar dat moment in het nummer springen
-$('#lyrics').addEventListener('click', e => {
-  const ln = e.target.closest('.ln[data-t]');
-  if (!ln || !$('#lyrics').classList.contains('synced')) return;
-  const t = Math.max(0, Math.floor(+ln.dataset.t));
-  lyricsUserScroll = 0;
-  prog = { ...prog, pos: t, at: Date.now() };
-  act(`group/${enc(selected)}/seek`, { position: t });
+function setLyricsMini(on) {
+  lyricsMini = on;
+  localStorage.setItem('sonos.lyricsMini', on ? '1' : '0'); // de mini-speler luistert mee via 'storage'
+}
+function lyricsMenu(anchor) {
+  const opt = (mode, label) => ({ label, cls: lyricsOn && lyricsMode === mode ? 'checked' : 'unchecked', run: () => setLyrics(true, mode) });
+  openMenu(anchor, [
+    opt('card', 'Onder de speler'),
+    opt('art', 'Op de albumhoes'),
+    opt('full', 'Volledig scherm'),
+    '-',
+    { label: 'Huidige regel in de mini-speler', cls: lyricsMini ? 'checked' : 'unchecked', run: () => setLyricsMini(!lyricsMini) },
+    ...(lyricsOn ? ['-', { label: 'Songtekst uitzetten', run: () => setLyrics(false) }] : []),
+  ]);
+}
+$('#lyrics-btn').addEventListener('click', e => {
+  if (!lyricsOn) return setLyrics(true);
+  e.stopPropagation();
+  lyricsMenu(e.currentTarget);
 });
+$('#lyrics-btn').addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); lyricsMenu(e.currentTarget); });
+$('#lyrics-mode').addEventListener('click', e => { e.stopPropagation(); lyricsMenu(e.currentTarget); });
+$('#lf-mode').addEventListener('click', e => { e.stopPropagation(); lyricsMenu(e.currentTarget); });
+$('#lyrics-close').addEventListener('click', () => setLyrics(false));
+$('#lf-close').addEventListener('click', () => setLyrics(true, 'card'));
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && lyricsOn && lyricsMode === 'full' && $('#ctx-menu').hidden && !document.querySelector('dialog[open]')) setLyrics(true, 'card');
+});
+$('#lf-play').addEventListener('click', () => { const g = currentGroup(); if (g) togglePlay(g); });
+for (const id of ['#lyrics', '#art-lyrics', '#full-lyrics']) {
+  const el = $(id);
+  el.addEventListener('wheel', () => { lyricsUserScroll = Date.now(); }, { passive: true });
+  el.addEventListener('touchmove', () => { lyricsUserScroll = Date.now(); }, { passive: true });
+  // op een regel klikken = naar dat moment in het nummer springen
+  el.addEventListener('click', e => {
+    const ln = e.target.closest('.ln[data-t]');
+    if (!ln || !el.classList.contains('synced')) return;
+    const t = Math.max(0, Math.floor(+ln.dataset.t));
+    lyricsUserScroll = 0;
+    prog = { ...prog, pos: t, at: Date.now() };
+    act(`group/${enc(selected)}/seek`, { position: t });
+    seekVideo(t);
+  });
+}
+function renderFullHeader(g) {
+  const t = (g && g.track) || {};
+  $('#lf-title').textContent = g && !g.empty ? t.title || '' : 'Niets aan het afspelen';
+  $('#lf-artist').textContent = t.artist || '';
+  $('#lf-artist').hidden = !t.artist;
+  const img = $('#lf-art');
+  if (t.art) { if (img.getAttribute('src') !== t.art) img.src = t.art; img.hidden = false; } else { img.hidden = true; }
+  $('#lf-bg').style.backgroundImage = t.art ? `url("${String(t.art).replace(/"/g, '%22')}")` : 'none';
+  const playing = isPlaying(g);
+  $('#lf-play').innerHTML = playing ? (g.source === 'radio' || g.source === 'tv' || g.source === 'pc' ? ICON.stop : ICON.pause) : ICON.play;
+}
+
+// ---- videoclip in de app (officiële YouTube-embed, standaard zonder geluid: Sonos speelt de muziek)
+let videoOn = false;
+let videoKey = null;
+let video = null;          // { found, id } | { loading } | { error }
+let videoState = null;     // laatst doorgegeven afspeelstatus
+const ytCmd = (func, args = []) => {
+  const f = $('#video-body iframe');
+  if (f && f.contentWindow) f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args }), '*');
+};
+function seekVideo(sec) { if (videoOn && video && video.found) ytCmd('seekTo', [Math.max(0, sec), true]); }
+function syncVideoPlayback(g) {
+  if (!videoOn || !video || !video.found || !g) return;
+  const playing = isPlaying(g);
+  if (playing === videoState) return;
+  videoState = playing;
+  ytCmd(playing ? 'playVideo' : 'pauseVideo');
+}
+const ytSearchUrl = t => 'https://www.youtube.com/results?search_query=' + enc(`${t.artist} ${t.title} official video`);
+async function loadVideo(g) {
+  const t = trackInfo(g);
+  const key = t ? `${t.artist}|${t.title}` : '';
+  if (key === videoKey) return;
+  videoKey = key;
+  videoState = null;
+  $('#video-sub').textContent = t ? `${t.title} — ${t.artist}` : '';
+  if (!t) { video = null; $('#video-body').innerHTML = '<p class="muted">Geen nummer om een clip bij te zoeken.</p>'; return; }
+  video = { loading: true };
+  $('#video-body').innerHTML = '<p class="muted">Videoclip zoeken…</p>';
+  try {
+    const r = await api(`video?${new URLSearchParams({ artist: t.artist, title: t.title })}`);
+    if (key !== videoKey) return;
+    video = r;
+  } catch (e) {
+    if (key !== videoKey) return;
+    video = { error: e.message };
+  }
+  renderVideo(g);
+}
+function renderVideo(g) {
+  const t = trackInfo(g) || {};
+  const body = $('#video-body');
+  $('#video-sync').hidden = !(video && video.found);
+  $('#video-sound').parentElement.hidden = !(video && video.found);
+  if (video && video.found) {
+    const start = g && g.track && g.track.duration ? Math.floor(prog.pos + (prog.playing ? (Date.now() - prog.at) / 1000 : 0)) : 0;
+    const q = new URLSearchParams({ autoplay: '1', mute: $('#video-sound').checked ? '0' : '1', start: String(start), playsinline: '1', rel: '0', modestbranding: '1', enablejsapi: '1', origin: location.origin });
+    body.innerHTML = `<div class="video-frame"><iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(video.id)}?${q}" title="Videoclip ${esc(t.title || '')}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>
+      <p class="video-note">De clip speelt zonder geluid mee met Sonos. Videoclips hebben vaak een eigen intro, dus helemaal gelijk loopt het niet altijd; gebruik dan "gelijkzetten".</p>`;
+    const f = body.querySelector('iframe');
+    // eerst aanmelden bij de speler, anders negeert YouTube de bediening
+    f.addEventListener('load', () => {
+      const hello = () => f.contentWindow && f.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*');
+      hello();
+      setTimeout(hello, 1000);
+      videoState = null;
+      setTimeout(() => syncVideoPlayback(currentGroup()), 1500);
+    });
+    return;
+  }
+  const err = video && video.error ? `<p class="muted">Clip zoeken mislukt: ${esc(video.error)}</p>` : '<p class="muted">Geen officiële clip gevonden voor dit nummer.</p>';
+  body.innerHTML = `<div class="video-empty">${err}
+    <button type="button" class="btn-secondary" id="video-search">${ICON.search} Zoeken op YouTube</button>
+    <details class="more"><summary>Automatisch meer clips vinden</summary>
+      <p>Clips worden nu gezocht in Wikidata (gratis, maar niet elk nummer staat erin). Met een eigen, gratis YouTube-sleutel vindt de app bijna altijd een clip. Maak er een via de <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener">Google Cloud Console</a> (YouTube Data API v3) en plak hem hier.</p>
+      <div class="key-row"><input id="yt-key" class="input" placeholder="YouTube API-sleutel" autocomplete="off"><button type="button" class="btn-secondary" id="yt-key-save">Opslaan</button></div>
+    </details></div>`;
+}
+function openYouTube(url) {
+  if (window.sonosApp && window.sonosApp.openVideoWindow) window.sonosApp.openVideoWindow(url);
+  else window.open(url, '_blank', 'noopener');
+}
+$('#video-body').addEventListener('click', async e => {
+  if (e.target.closest('#video-search')) { const t = trackInfo(currentGroup()); if (t) openYouTube(ytSearchUrl(t)); }
+  if (e.target.closest('#yt-key-save')) {
+    try {
+      const r = await api('prefs', { youtubeKey: $('#yt-key').value });
+      toast(r.youtube ? 'YouTube-sleutel opgeslagen' : 'YouTube-sleutel verwijderd');
+      videoKey = null;
+      loadVideo(currentGroup());
+    } catch (err) { toast(err.message); }
+  }
+});
+function setVideo(on) {
+  videoOn = on;
+  videoKey = null;
+  $('#video-card').hidden = !on;
+  if (!on) $('#video-body').innerHTML = '';
+  renderNowActions(currentGroup());
+  if (on) $('#video-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+$('#video-btn').addEventListener('click', () => setVideo(!videoOn));
+$('#video-close').addEventListener('click', () => setVideo(false));
+$('#video-sync').addEventListener('click', () => {
+  const g = currentGroup();
+  if (g && g.track && g.track.duration) seekVideo(prog.pos + (prog.playing ? (Date.now() - prog.at) / 1000 : 0));
+  videoState = null;
+  syncVideoPlayback(g);
+});
+$('#video-sound').addEventListener('change', e => ytCmd(e.target.checked ? 'unMute' : 'mute'));
+$('#video-yt').addEventListener('click', () => {
+  const t = trackInfo(currentGroup());
+  if (!t) return;
+  openYouTube(video && video.found ? `https://www.youtube.com/watch?v=${encodeURIComponent(video.id)}` : ytSearchUrl(t));
+});
+
+// ---- artiestinfo
+const artistHistory = [];
+const fmtNum = n => (n >= 1e6 ? (n / 1e6).toFixed(1).replace('.', ',') + ' mln' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n));
+const MONTHS = ['jan', 'feb', 'mrt', 'apr', 'mei', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'dec'];
+async function openArtist(name, push = true) {
+  if (!name) return;
+  const d = $('#artist-dlg');
+  if (push) artistHistory.push(name);
+  $('#artist-back').hidden = artistHistory.length < 2;
+  $('#artist-body').innerHTML = `<div class="ar-loading muted">Informatie over ${esc(name)} ophalen…</div>`;
+  if (!d.open) d.showModal();
+  try {
+    const a = await api(`artist?name=${enc(name)}`);
+    if (artistHistory[artistHistory.length - 1] !== name) return;
+    renderArtist(a);
+  } catch (e) {
+    $('#artist-body').innerHTML = `<p class="muted">Informatie ophalen mislukt: ${esc(e.message)}</p>`;
+  }
+}
+function renderArtist(a) {
+  const yr = s => (s ? String(s).slice(0, 4) : '');
+  const type = { Group: 'Band', Person: 'Artiest', Orchestra: 'Orkest', Choir: 'Koor', Character: 'Personage' }[a.type] || '';
+  let country = a.country;
+  try { if (a.countryCode) country = new Intl.DisplayNames(['nl'], { type: 'region' }).of(a.countryCode); } catch { /* Engelse naam */ }
+  const facts = [type, country, a.begin ? (a.type === 'Person' ? `geboren ${yr(a.begin)}` : `sinds ${yr(a.begin)}`) + (a.end ? (a.type === 'Person' ? ` · overleden ${yr(a.end === true ? '' : a.end)}` : ` · gestopt ${yr(a.end === true ? '' : a.end)}`) : '') : '']
+    .filter(Boolean).join(' · ');
+  const stats = [a.fans ? `${fmtNum(a.fans)} fans op Deezer` : '', a.albums ? `${a.albums} albums` : ''].filter(Boolean).join(' · ');
+  const gig = a.concerts || { events: [] };
+  let concerts;
+  if (gig.events && gig.events.length) {
+    concerts = `<div class="ar-events">${gig.events.map(ev => {
+      const dt = ev.date ? new Date(ev.date) : null;
+      return `<div class="ev"><div class="ev-date">${dt ? `<b>${dt.getDate()}</b><span>${MONTHS[dt.getMonth()]} ${dt.getFullYear() !== new Date().getFullYear() ? dt.getFullYear() : ''}</span>` : ''}</div>
+        <div class="ev-where"><div>${esc([ev.city, ev.country].filter(Boolean).join(', '))}</div><div class="muted">${esc(ev.venue || ev.name)}</div></div>
+        ${ev.url ? `<a class="btn-secondary small" href="${esc(ev.url)}" target="_blank" rel="noopener">${ICON.ticket} Tickets</a>` : ''}</div>`;
+    }).join('')}</div>`;
+  } else if (gig.configured) {
+    concerts = `<p class="muted">${gig.error ? 'Concerten ophalen mislukt: ' + esc(gig.error) : 'Geen aangekondigde concerten gevonden bij Ticketmaster.'}</p>`;
+  } else {
+    concerts = `<p class="muted">Bekijk of ${esc(a.name)} op tour is:</p>`;
+  }
+  const searchLinks = `<div class="ar-links" style="margin-top:8px">
+    <a class="btn-secondary small" href="${esc(a.search.songkick)}" target="_blank" rel="noopener">Songkick</a>
+    <a class="btn-secondary small" href="${esc(a.search.bandsintown)}" target="_blank" rel="noopener">Bandsintown</a>
+    <a class="btn-secondary small" href="${esc(a.search.ticketmaster)}" target="_blank" rel="noopener">Ticketmaster</a></div>`;
+  const keyBox = gig.configured ? '' : `<details class="more" style="margin-top:10px"><summary>Concerten direct in de app tonen</summary>
+    <p>Met een gratis Ticketmaster-sleutel zie je hier de aankomende concerten met datum, zaal en tickets. Maak er een op <a href="https://developer.ticketmaster.com/" target="_blank" rel="noopener">developer.ticketmaster.com</a> (de "Consumer Key") en plak hem hier.</p>
+    <div class="key-row"><input id="tm-key" class="input" placeholder="Ticketmaster Consumer Key" autocomplete="off"><button type="button" class="btn-secondary" id="tm-key-save">Opslaan</button></div></details>`;
+  $('#artist-body').innerHTML = `
+    <div class="ar-head">
+      ${a.image ? `<img class="ar-img" src="${esc(a.image)}" alt="">` : `<div class="ar-img">${ICON.user}</div>`}
+      <div><h2 class="ar-name">${esc(a.name)}</h2>
+        <div class="ar-facts">${esc(facts)}</div>
+        ${stats ? `<div class="ar-facts">${esc(stats)}</div>` : ''}
+        ${a.genres.length ? `<div class="ar-tags">${a.genres.map(x => `<span class="ar-tag">${esc(x)}</span>`).join('')}</div>` : ''}</div>
+    </div>
+    ${a.bio ? `<div class="ar-sec"><h3>Over</h3><p class="ar-bio">${esc(a.bio.text)}</p>
+      <div class="ar-src">Bron: <a href="${esc(a.bio.url)}" target="_blank" rel="noopener">Wikipedia${a.bio.lang === 'en' ? ' (Engels)' : ''}</a> · lees verder</div></div>` : ''}
+    <div class="ar-sec"><h3>Concerten en tour</h3>${concerts}${searchLinks}${keyBox}</div>
+    ${a.members.length ? `<div class="ar-sec"><h3>Leden</h3><div class="ar-members">${a.members.sort((x, y) => x.past - y.past).map(m => `<span class="${m.past ? 'past' : ''}" title="${m.past ? 'Voormalig lid' : 'Lid'}${m.from ? ' · ' + yr(m.from) + '–' + yr(m.to) : ''}">${esc(m.name)}</span>`).join('')}</div></div>` : ''}
+    ${a.top.length ? `<div class="ar-sec"><h3>Populaire nummers</h3><div class="ar-top">${a.top.map(t => `<div class="li"><div class="li-art">${t.art ? `<img src="${esc(t.art)}" alt="" loading="lazy">` : ICON.note}</div><div class="li-text"><div class="li-title">${esc(t.title)}</div><div class="li-sub">${esc(t.album || '')}</div></div></div>`).join('')}</div></div>` : ''}
+    ${a.related.length ? `<div class="ar-sec"><h3>Vergelijkbare artiesten</h3><div class="ar-related">${a.related.map(r => `<button type="button" data-artist="${esc(r.name)}">${r.picture ? `<img src="${esc(r.picture)}" alt="" loading="lazy">` : ''}${esc(r.name)}</button>`).join('')}</div></div>` : ''}
+    ${a.links.length ? `<div class="ar-sec"><h3>Links</h3><div class="ar-links">${a.links.map(l => `<a class="btn-secondary small" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`).join('')}</div></div>` : ''}
+    <p class="ar-credit">Gegevens: <a href="https://musicbrainz.org${a.mbid ? '/artist/' + esc(a.mbid) : ''}" target="_blank" rel="noopener">MusicBrainz</a>, Wikipedia, Deezer${gig.configured ? ', Ticketmaster' : ''}.</p>`;
+  $('#artist-dlg').scrollTop = 0;
+}
+$('#artist-body').addEventListener('click', async e => {
+  const rel = e.target.closest('[data-artist]');
+  if (rel) return openArtist(rel.dataset.artist);
+  if (e.target.closest('#tm-key-save')) {
+    try {
+      const r = await api('prefs', { ticketmasterKey: $('#tm-key').value });
+      toast(r.ticketmaster ? 'Ticketmaster-sleutel opgeslagen' : 'Sleutel verwijderd');
+      openArtist(artistHistory[artistHistory.length - 1], false);
+    } catch (err) { toast(err.message); }
+  }
+});
+$('#artist-back').addEventListener('click', () => { artistHistory.pop(); openArtist(artistHistory[artistHistory.length - 1], false); });
+$('#artist-dlg').addEventListener('close', () => { artistHistory.length = 0; });
+const artistOfCurrent = () => { const t = trackInfo(currentGroup()); return t && t.artist; };
+$('#artist').addEventListener('click', () => { if ($('#artist').classList.contains('artist-link')) openArtist(artistOfCurrent()); });
+$('#artist').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && $('#artist').classList.contains('artist-link')) { e.preventDefault(); openArtist(artistOfCurrent()); } });
+$('#lf-artist').addEventListener('click', () => openArtist(artistOfCurrent()));
 
 // ------------------------------------------------------------------ Contextmenu en invoervenster
 function openMenu(anchor, items) {
   const m = $('#ctx-menu');
   m.innerHTML = items.map((it, i) => (it === '-' ? '<hr>'
-    : `<button role="menuitem" data-i="${i}" class="${it.danger ? 'danger' : ''}">${esc(it.label)}</button>`)).join('');
+    : `<button role="menuitem" data-i="${i}" class="${it.danger ? 'danger' : ''} ${it.cls || ''}">${esc(it.label)}</button>`)).join('');
   m.hidden = false;
   const r = anchor.getBoundingClientRect();
   const w = m.offsetWidth, h = m.offsetHeight;

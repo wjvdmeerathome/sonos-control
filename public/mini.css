@@ -59,3 +59,5 @@ input[type=range]:hover::-webkit-slider-thumb, input[type=range]:active::-webkit
 
 .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: transparent; }
 .bar i { display: block; height: 100%; width: 0; background: var(--accent); }
+
+.sub.lyric { color: var(--text); font-style: italic; }

@@ -73,7 +73,9 @@ function render() {
   const title = g.error ? 'Niet bereikbaar' : g.empty ? 'Niets aan het afspelen' : (t.title || 'Onbekend');
   $('#title').textContent = title;
   $('#title').title = title;
-  $('#sub').textContent = [t.artist || t.album, g.name].filter(Boolean).join(' · ');
+  subText = [t.artist || t.album, g.name].filter(Boolean).join(' · ');
+  loadMiniLyrics(g);
+  showSub();
 
   const img = $('#art-img');
   if (t.art) {
@@ -109,7 +111,41 @@ function setVol(v) {
   el.title = 'Volume ' + v;
 }
 
+// Huidige songtekstregel in plaats van de artiest (aan te zetten in het hoofdvenster)
+let subText = '';
+let miniLyrics = null;
+let miniLyricsKey = null;
+const lyricsWanted = () => localStorage.getItem('sonos.lyricsMini') === '1';
+async function loadMiniLyrics(g) {
+  const t = (g && g.track) || {};
+  const ok = lyricsWanted() && g && !g.empty && g.source === 'music' && t.title && t.artist && t.duration;
+  const key = ok ? `${t.artist}|${t.title}` : '';
+  if (key === miniLyricsKey) return;
+  miniLyricsKey = key;
+  miniLyrics = null;
+  if (!ok) return;
+  try {
+    const r = await api(`lyrics?${new URLSearchParams({ artist: t.artist, title: t.title, album: t.album || '', duration: t.duration || '' })}`);
+    if (key === miniLyricsKey && r.synced && r.synced.length) miniLyrics = r.synced;
+  } catch { /* dan gewoon de artiest */ }
+  showSub();
+}
+function showSub() {
+  const el = $('#sub');
+  let line = '';
+  if (miniLyrics && lyricsWanted()) {
+    const pos = prog.pos + (prog.playing ? (Date.now() - prog.at) / 1000 : 0);
+    for (const l of miniLyrics) { if (l.t <= pos + 0.25) line = l.text; else break; }
+  }
+  const text = line || subText;
+  if (el.textContent !== text) el.textContent = text;
+  el.classList.toggle('lyric', !!line);
+  el.title = text;
+}
+window.addEventListener('storage', e => { if (e.key === 'sonos.lyricsMini') { miniLyricsKey = null; if (group) loadMiniLyrics(group); showSub(); } });
+
 function tick() {
+  showSub();
   const pos = prog.pos + (prog.playing ? (Date.now() - prog.at) / 1000 : 0);
   $('#bar-fill').style.width = prog.dur ? Math.min(100, (pos / prog.dur) * 100) + '%' : '0';
 }

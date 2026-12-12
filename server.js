@@ -770,6 +770,200 @@ async function deleteFavorite(id) {
   favCache = [];
 }
 
+// ---------------------------------------------------------------- Artiestinfo en videoclips
+// Bronnen zonder account: MusicBrainz (feiten, links), Wikidata/Wikipedia (biografie),
+// Deezer (foto, populaire nummers, vergelijkbare artiesten). Concerten via Ticketmaster
+// als de gebruiker zelf een (gratis) sleutel invult.
+const prefsFile = () => path.join(dataDir, 'prefs.json');
+function loadPrefs() { try { return JSON.parse(fs.readFileSync(prefsFile(), 'utf8')) || {}; } catch { return {}; } }
+function savePrefs(body) {
+  const p = loadPrefs();
+  for (const k of ['ticketmasterKey', 'youtubeKey']) if (k in body) p[k] = String(body[k] || '').trim().slice(0, 100);
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(prefsFile(), JSON.stringify(p, null, 2));
+  artistCache.clear();
+  videoCache.clear();
+  return { ticketmaster: !!p.ticketmasterKey, youtube: !!p.youtubeKey };
+}
+
+// MusicBrainz wil hooguit één verzoek per seconde
+let mbChain = Promise.resolve();
+let mbLast = 0;
+function mb(pathAndQuery) {
+  const run = async () => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const waitMs = Math.max(0, mbLast + 1100 - Date.now());
+      if (waitMs) await new Promise(r => setTimeout(r, waitMs));
+      mbLast = Date.now();
+      try {
+        return await getJson(`https://musicbrainz.org/ws/2/${pathAndQuery}${pathAndQuery.includes('?') ? '&' : '?'}fmt=json`, 10000, 'MusicBrainz');
+      } catch (e) {
+        if (!/\(503\)/.test(e.message) || attempt === 2) throw e;
+      }
+    }
+  };
+  const p = mbChain.then(run, run);
+  mbChain = p.catch(() => null);
+  return p;
+}
+
+const artistCache = new Map();
+const LINK_TYPES = [
+  [/official homepage/, 'Website'], [/instagram\.com/, 'Instagram'], [/facebook\.com/, 'Facebook'],
+  [/(twitter|x)\.com/, 'X (Twitter)'], [/tiktok\.com/, 'TikTok'], [/youtube\.com/, 'YouTube'],
+  [/open\.spotify\.com/, 'Spotify'], [/music\.apple\.com/, 'Apple Music'], [/deezer\.com/, 'Deezer'],
+  [/soundcloud\.com/, 'SoundCloud'], [/bandcamp\.com/, 'Bandcamp'], [/discogs\.com/, 'Discogs'],
+];
+
+async function wikiSummary(qid) {
+  const d = await getJson(`https://www.wikidata.org/wiki/Special:EntityData/${qid}.json`, 8000, 'Wikidata');
+  const ent = d.entities && Object.values(d.entities)[0];
+  const sl = (ent && ent.sitelinks) || {};
+  const get = async lang => {
+    const s = sl[lang + 'wiki'];
+    if (!s) return null;
+    const w = await getJson(`https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(s.title.replace(/ /g, '_'))}`, 8000, 'Wikipedia', true).catch(() => null);
+    if (!w || !w.extract) return null;
+    return { text: w.extract, lang, url: (w.content_urls && w.content_urls.desktop && w.content_urls.desktop.page) || `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(s.title)}`, image: w.originalimage ? w.originalimage.source : w.thumbnail ? w.thumbnail.source : null };
+  };
+  // Nederlands als dat artikel genoeg zegt, anders het (meestal uitgebreidere) Engelse
+  const nl = await get('nl');
+  if (nl && nl.text.length >= 250) return nl;
+  const en = await get('en');
+  return en && (!nl || en.text.length > nl.text.length) ? en : nl;
+}
+
+async function deezerArtist(name) {
+  const s = await getJson(`https://api.deezer.com/search/artist?q=${encodeURIComponent(name)}&limit=5`, 8000, 'Deezer');
+  const a = (s.data || []).find(x => norm(x.name) === norm(name)) || (s.data || [])[0];
+  if (!a) return null;
+  const [top, rel] = await Promise.all([
+    getJson(`https://api.deezer.com/artist/${a.id}/top?limit=5`, 8000, 'Deezer').catch(() => ({})),
+    getJson(`https://api.deezer.com/artist/${a.id}/related?limit=10`, 8000, 'Deezer').catch(() => ({})),
+  ]);
+  return {
+    picture: a.picture_xl || a.picture_big || null,
+    fans: a.nb_fan || 0,
+    albums: a.nb_album || 0,
+    top: (top.data || []).map(t => ({ title: t.title, album: t.album && t.album.title, art: t.album && t.album.cover_medium, duration: t.duration })),
+    related: (rel.data || []).map(r => ({ name: r.name, picture: r.picture_medium })),
+  };
+}
+
+async function concerts(name, mbid) {
+  const key = loadPrefs().ticketmasterKey;
+  if (!key) return { configured: false, events: [] };
+  const q = new URLSearchParams({ apikey: key, keyword: name, classificationName: 'music', sort: 'date,asc', size: '30' });
+  const d = await getJson(`https://app.ticketmaster.com/discovery/v2/events.json?${q}`, 10000, 'Ticketmaster');
+  const evs = ((d._embedded && d._embedded.events) || []).filter(e => {
+    const atts = (e._embedded && e._embedded.attractions) || [];
+    // alleen optredens van deze artiest, niet van tribute-bands met dezelfde naam in de titel
+    return atts.some(a => norm(a.name) === norm(name) || (mbid && (a.externalLinks && a.externalLinks.musicbrainz || []).some(m => m.id === mbid)));
+  });
+  return {
+    configured: true,
+    events: evs.slice(0, 15).map(e => {
+      const v = (e._embedded && e._embedded.venues && e._embedded.venues[0]) || {};
+      return { name: e.name, date: e.dates && e.dates.start && (e.dates.start.dateTime || e.dates.start.localDate), venue: v.name || '', city: v.city && v.city.name, country: v.country && v.country.name, url: e.url };
+    }),
+  };
+}
+
+async function artistInfo(rawName) {
+  const name = cleanArtist(rawName);
+  if (!name) throw Object.assign(new Error('Geen artiest opgegeven'), { status: 400 });
+  const ck = norm(name);
+  const hit = artistCache.get(ck);
+  if (hit && Date.now() - hit.at < 6 * 3600e3) return hit.data;
+
+  const search = await mb(`artist?query=${encodeURIComponent(`artist:"${name}"`)}&limit=5`).catch(() => null);
+  const cand = ((search && search.artists) || []).filter(a => a.score >= 85);
+  const best = cand.find(a => norm(a.name) === norm(name)) || cand[0] || null;
+
+  const [detail, dz] = await Promise.all([
+    best ? mb(`artist/${best.id}?inc=url-rels+genres+artist-rels`).catch(() => null) : null,
+    deezerArtist(name).catch(() => null),
+  ]);
+  const rels = (detail && detail.relations) || [];
+  const qid = (rels.find(r => r.type === 'wikidata') || {}).url;
+  const [wiki, gigs] = await Promise.all([
+    qid ? wikiSummary(qid.resource.split('/').pop()).catch(() => null) : null,
+    concerts(best ? best.name : name, best && best.id).catch(e => ({ configured: true, error: e.message, events: [] })),
+  ]);
+
+  const links = [];
+  for (const r of rels) {
+    if (!r.url) continue;
+    const u = r.url.resource;
+    const t = LINK_TYPES.find(([re]) => re.test(r.type === 'official homepage' ? 'official homepage' : u));
+    if (t && !links.some(l => l.label === t[1])) links.push({ label: t[1], url: u });
+  }
+  const members = rels.filter(r => r.type === 'member of band' && r.direction === 'backward' && r.artist)
+    .map(r => ({ name: r.artist.name, past: !!r.ended, from: r.begin, to: r.end }));
+  const span = (detail && detail['life-span']) || (best && best['life-span']) || {};
+  const data = {
+    // de schrijfwijze van het nummer aanhouden als het dezelfde artiest is (MusicBrainz schrijft bijv. "Di‐rect")
+    name: best && norm(best.name) !== norm(name) ? best.name : name,
+    type: best && best.type, // Person, Group, ...
+    country: best && best.area ? best.area.name : null,
+    countryCode: (best && best.country) || null,
+    begin: span.begin || null, end: span.ended ? span.end || true : null,
+    disambiguation: best && best.disambiguation,
+    genres: ((detail && detail.genres) || []).sort((a, b) => b.count - a.count).slice(0, 6).map(g => g.name),
+    image: (dz && dz.picture) || (wiki && wiki.image) || null,
+    bio: wiki,
+    fans: dz ? dz.fans : null,
+    albums: dz ? dz.albums : null,
+    top: dz ? dz.top : [],
+    related: dz ? dz.related : [],
+    members,
+    links,
+    concerts: gigs,
+    search: {
+      songkick: `https://www.songkick.com/search?type=artists&query=${encodeURIComponent(name)}`,
+      bandsintown: `https://www.bandsintown.com/search?search_term=${encodeURIComponent(name)}`,
+      ticketmaster: `https://www.ticketmaster.nl/search?q=${encodeURIComponent(name)}`,
+    },
+    mbid: best && best.id,
+  };
+  if (artistCache.size > 100) artistCache.clear();
+  artistCache.set(ck, { at: Date.now(), data });
+  return data;
+}
+
+// Videoclip: officiële YouTube-ID uit Wikidata (eigenschap P1651) bij titel + artiest
+const videoCache = new Map();
+async function findVideo({ artist, title }) {
+  const a = cleanArtist(artist), t = cleanTitle(title);
+  if (!a || !t) return { found: false };
+  const key = norm(a) + '|' + norm(t);
+  if (videoCache.has(key)) return videoCache.get(key);
+  const lit = x => JSON.stringify(String(x));
+  const titles = [...new Set([t, String(title || '').trim()])].filter(Boolean);
+  const artists = [...new Set([a, String(artist || '').trim()])].filter(Boolean);
+  // exacte labels zijn geïndexeerd en dus snel; hoofdletters moeten wel kloppen
+  const query = `SELECT ?yt WHERE {
+    VALUES ?l { ${titles.flatMap(x => [lit(x) + '@en', lit(x) + '@nl']).join(' ')} }
+    VALUES ?pl { ${artists.map(x => lit(x) + '@en').join(' ')} }
+    ?item rdfs:label ?l; wdt:P1651 ?yt; wdt:P175 ?p. ?p rdfs:label ?pl.
+  } LIMIT 3`;
+  let res = { found: false };
+  const d = await getJson(`https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(query)}`, 10000, 'Wikidata').catch(() => null);
+  const ids = ((d && d.results && d.results.bindings) || []).map(b => b.yt.value).filter(v => /^[\w-]{11}$/.test(v));
+  if (ids.length) res = { found: true, id: ids[0], source: 'Wikidata' };
+  const ytKey = loadPrefs().youtubeKey;
+  if (!res.found && ytKey) {
+    const q = new URLSearchParams({ part: 'snippet', type: 'video', maxResults: '1', videoEmbeddable: 'true', videoCategoryId: '10', q: `${a} ${t} official video`, key: ytKey });
+    const y = await getJson(`https://www.googleapis.com/youtube/v3/search?${q}`, 8000, 'YouTube');
+    const it = (y.items || [])[0];
+    if (it && it.id && it.id.videoId) res = { found: true, id: it.id.videoId, source: 'YouTube' };
+  }
+  if (!d && !res.found) return { found: false, error: 'Wikidata reageert niet' }; // niet onthouden
+  if (videoCache.size > 300) videoCache.clear();
+  videoCache.set(key, res);
+  return res;
+}
+
 // ---------------------------------------------------------------- Scènes
 // Een scène zet kamers in één groep, stelt het volume in en start een favoriet,
 // of pauzeert alles. Opgeslagen in scenes.json naast de instellingen.
@@ -1264,6 +1458,19 @@ async function handleApi(req, res, url) {
     }
     if (req.method === 'GET' && parts[0] === 'player' && parts[2] === 'eq') {
       return send(res, 200, await getEq(parts[1]));
+    }
+    if (req.method === 'GET' && parts[0] === 'artist') {
+      return send(res, 200, await artistInfo(url.searchParams.get('name')));
+    }
+    if (req.method === 'GET' && parts[0] === 'video') {
+      return send(res, 200, await findVideo({ artist: url.searchParams.get('artist'), title: url.searchParams.get('title') }));
+    }
+    if (req.method === 'GET' && parts[0] === 'prefs') {
+      const pr = loadPrefs();
+      return send(res, 200, { ticketmaster: !!pr.ticketmasterKey, youtube: !!pr.youtubeKey });
+    }
+    if (req.method === 'POST' && parts[0] === 'prefs') {
+      return send(res, 200, savePrefs(await readBody(req)));
     }
     if (req.method === 'GET' && parts[0] === 'lyrics') {
       const p = url.searchParams;

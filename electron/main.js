@@ -534,6 +534,27 @@ ipcMain.handle('check-hotkey', (e, accel) => {
   } catch { return false; }
 });
 ipcMain.handle('run-scene', (e, id) => startScene(id));
+
+// YouTube in een eigen venster: alleen YouTube-adressen, geluid standaard uit
+let videoWin = null;
+ipcMain.on('open-video-window', (e, url) => {
+  if (typeof url !== 'string' || !/^https:\/\/(www\.)?youtube\.com\//.test(url)) return;
+  if (!videoWin || videoWin.isDestroyed()) {
+    const b = onScreen(winState.video) ? winState.video : { width: 1000, height: 640 };
+    videoWin = new BrowserWindow({ ...b, title: 'Videoclip — Sonos Control', icon: ICON, backgroundColor: '#0f0f0f', autoHideMenuBar: true });
+    videoWin.removeMenu();
+    videoWin.webContents.setAudioMuted(true);
+    videoWin.webContents.setWindowOpenHandler(({ url: u }) => { if (/^https?:\/\//.test(u)) shell.openExternal(u); return { action: 'deny' }; });
+    const keep = () => { if (!videoWin.isMinimized() && !videoWin.isMaximized()) { winState.video = videoWin.getBounds(); saveState(); } };
+    videoWin.on('resize', keep);
+    videoWin.on('move', keep);
+    videoWin.on('page-title-updated', ev => ev.preventDefault());
+    videoWin.on('closed', () => { videoWin = null; });
+  }
+  videoWin.loadURL(url);
+  videoWin.show();
+  videoWin.focus();
+});
 ipcMain.handle('pc-audio-start', (e, groupId) => startPcAudio(groupId));
 ipcMain.handle('pc-audio-status', () => pcStatus);
 
@@ -569,6 +590,12 @@ app.whenReady().then(async () => {
     if (pcStatus.active && Date.now() - pcStatus.since > 15000 && !(s.groups || []).some(g => g.source === 'pc')) setPcStatus({ active: false, error: null });
   });
   sonos.bus.on('scenes', refreshScenes);
+  // YouTube speelt ingebouwde clips niet af als de verwijzer een IP-adres is (127.0.0.1)
+  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['*://*.youtube-nocookie.com/*', '*://*.youtube.com/*'] }, (d, cb) => {
+    const h = d.requestHeaders;
+    if (h.Referer) h.Referer = h.Referer.replace('//127.0.0.1:', '//localhost:');
+    cb({ requestHeaders: h });
+  });
   session.defaultSession.setDisplayMediaRequestHandler((req, cb) => {
     // alleen het eigen opvangvenster krijgt het geluid van Windows
     if (!captureWin || req.frame !== captureWin.webContents.mainFrame) return cb({});

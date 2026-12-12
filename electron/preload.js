@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('sonosApp', {
   runScene: id => ipcRenderer.invoke('run-scene', id),
   checkHotkey: accel => ipcRenderer.invoke('check-hotkey', accel),
   getHotkeyStatus: () => ipcRenderer.invoke('hotkey-status'),
+  // videoclip zoeken in een eigen venster (zonder geluid; Sonos speelt de muziek)
+  openVideoWindow: url => ipcRenderer.send('open-video-window', url),
   // pc-geluid naar Sonos
   startPcAudio: groupId => ipcRenderer.invoke('pc-audio-start', groupId),
   getPcAudioStatus: () => ipcRenderer.invoke('pc-audio-status'),

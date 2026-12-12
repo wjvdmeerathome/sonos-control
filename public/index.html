@@ -31,7 +31,8 @@
 
       <section id="player" class="player" hidden>
         <div class="now">
-          <div class="art-wrap"><img id="art" alt=""><div id="art-ph" class="art-ph"></div></div>
+          <div class="art-wrap"><img id="art" alt=""><div id="art-ph" class="art-ph"></div>
+            <div id="art-lyrics" class="lyrics art-lyrics" hidden></div></div>
           <div class="info">
             <div id="group-name" class="group-name"></div>
             <h1 id="title"></h1>
@@ -39,7 +40,7 @@
             <div id="album" class="album"></div>
             <div class="now-actions">
               <button id="lyrics-btn" class="btn-secondary small" type="button" aria-pressed="false"></button>
-              <a id="video-btn" class="btn-secondary small" target="_blank" rel="noopener" hidden></a>
+              <button id="video-btn" class="btn-secondary small" type="button" aria-pressed="false" hidden></button>
             </div>
 
             <div class="progress" id="progress-wrap">
@@ -78,9 +79,20 @@
         </div>
 
         <div class="panels">
+          <div class="card wide" id="video-card" hidden>
+            <h2>Videoclip <span id="video-sub" class="count"></span>
+              <span class="h-actions">
+                <label class="mini-switch" title="Sonos blijft gewoon spelen; zet dit aan als je het geluid van de clip wilt horen"><input type="checkbox" id="video-sound"> geluid van de video</label>
+                <button id="video-sync" class="link-btn" title="Video naar de positie van Sonos zetten">gelijkzetten</button>
+                <button id="video-yt" class="link-btn">op YouTube</button>
+                <button id="video-close" class="link-btn">verbergen</button>
+              </span></h2>
+            <div id="video-body"></div>
+          </div>
           <div class="card wide" id="lyrics-card" hidden>
             <h2>Songtekst <span id="lyrics-sub" class="count"></span>
-              <span class="h-actions"><button id="lyrics-close" class="link-btn">verbergen</button></span></h2>
+              <span class="h-actions"><button id="lyrics-mode" class="link-btn" aria-haspopup="menu">weergave</button>
+              <button id="lyrics-close" class="link-btn">verbergen</button></span></h2>
             <div id="lyrics" class="lyrics"></div>
             <p class="lyrics-credit">Songteksten via <a href="https://lrclib.net" target="_blank" rel="noopener">LRCLIB</a></p>
           </div>
@@ -269,6 +281,25 @@
         <button class="btn-secondary" value="cancel" formnovalidate>Annuleren</button>
         <button class="btn-primary" value="ok">Opslaan</button>
       </div>
+    </form>
+  </dialog>
+
+  <div id="lyrics-full" class="lyrics-full" hidden>
+    <div class="lf-bg" id="lf-bg"></div>
+    <header class="lf-head">
+      <img id="lf-art" alt="">
+      <div class="lf-text"><div id="lf-title" class="lf-title"></div><button id="lf-artist" class="lf-artist artist-link" type="button"></button></div>
+      <button id="lf-play" class="play-btn small" aria-label="Afspelen/pauzeren"></button>
+      <button id="lf-mode" class="icon-btn" aria-label="Weergave kiezen" title="Weergave kiezen"></button>
+      <button id="lf-close" class="icon-btn" aria-label="Volledig scherm sluiten" title="Sluiten (Esc)"></button>
+    </header>
+    <div id="full-lyrics" class="lyrics full-lyrics"></div>
+  </div>
+
+  <dialog id="artist-dlg" class="dialog wide-dialog artist-dlg">
+    <form method="dialog">
+      <div id="artist-body"></div>
+      <div class="dialog-actions"><button type="button" id="artist-back" class="btn-secondary" hidden>Terug</button><span class="spacer"></span><button class="btn-primary">Sluiten</button></div>
     </form>
   </dialog>
 
