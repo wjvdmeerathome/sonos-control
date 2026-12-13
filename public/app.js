@@ -1965,7 +1965,8 @@ function renderSpotify() {
   const tracks = list[0].kind === 'track';
   const playAll = tracks && s.sonos ? `<div class="sp-bar"><button type="button" class="btn-primary small" data-sp-all>${ICON.play} Alles afspelen</button><span class="muted">${list.length} nummers</span></div>` : '';
   el.insertAdjacentHTML('beforeend', playAll + (tracks
-    ? `<div class="sp-tracks">${list.map((t, i) => `<div class="li clickable" role="button" tabindex="0" data-sp="${i}" title="Opties"><div class="li-art">${t.art ? `<img src="${esc(t.art)}" alt="" loading="lazy">` : ICON.note}</div><div class="li-text"><div class="li-title">${esc(t.title)}</div><div class="li-sub">${esc(t.artist)}${t.album ? ' · ' + esc(t.album) : ''}</div></div></div>`).join('')}</div>`
+    ? `<div class="sp-tracks">${list.map((t, i) => `<div class="li clickable sp-track" role="button" tabindex="0" data-sp="${i}" title="${s.sonos ? `Afspelen: ${esc(t.title)} (daarna de rest van de lijst)` : 'Opties'}"><div class="li-art">${t.art ? `<img src="${esc(t.art)}" alt="" loading="lazy">` : ICON.note}<span class="sp-play">${ICON.play}</span></div><div class="li-text"><div class="li-title">${esc(t.title)}</div><div class="li-sub">${esc(t.artist)}${t.album ? ' · ' + esc(t.album) : ''}</div></div>
+        <button class="icon-btn small sp-more" type="button" data-sp-more="${i}" aria-label="Meer opties voor ${esc(t.title)}">${ICON.more}</button></div>`).join('')}</div>`
     : `<div class="favs sp-grid">${list.map((x, i) => `<div class="fav ${x.kind === 'artist' ? 'round' : ''}" role="button" tabindex="0" data-sp="${i}" title="${x.kind === 'artist' ? 'Opties' : 'Afspelen: ' + esc(x.title)}">
         <div class="fav-art">${x.art ? `<img src="${esc(x.art)}" alt="" loading="lazy">` : ICON.note}</div>
         <div class="fav-title">${esc(x.title)}</div><div class="fav-desc">${esc(x.sub || '')}</div>
@@ -2008,6 +2009,13 @@ $('#spotify').addEventListener('click', e => {
   if (!b) return;
   const x = list[+b.dataset.sp];
   if ((x.kind === 'playlist' || x.kind === 'album') && spReady()) { b.classList.add('loading'); spPlay(x, 'replace', `${x.title} afspelen`).finally(() => b.classList.remove('loading')); return; }
+  // een nummer: meteen afspelen, net als in Spotify gevolgd door de rest van de lijst
+  if (x.kind === 'track' && spReady()) {
+    const rest = list.slice(+b.dataset.sp).map(t => ({ id: t.id, title: t.title }));
+    b.classList.add('loading');
+    spPlay({ kind: 'tracks', tracks: rest }, 'replace', `${x.title} afspelen`).finally(() => b.classList.remove('loading'));
+    return;
+  }
   spItemMenu(b, x);
 });
 $('#spotify').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-sp]')) { e.preventDefault(); e.target.click(); } });

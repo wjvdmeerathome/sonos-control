@@ -738,4 +738,13 @@ button.ls-name:hover { color: var(--accent); }
 .sp-steps li { margin-bottom: 6px; }
 .sp-steps .key-row { margin-top: 6px; }
 
+/* Spotify: nummer aanklikken = afspelen */
+.sp-track .li-art { position: relative; }
+.sp-play { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.55); color: #fff; opacity: 0; transition: opacity .15s; }
+.sp-play svg { width: 16px; height: 16px; }
+.sp-track:hover .sp-play, .sp-track:focus-visible .sp-play { opacity: 1; }
+.sp-track.loading { opacity: .55; }
+.sp-more { opacity: 0; }
+.sp-track:hover .sp-more, .sp-more:focus { opacity: 1; }
+
 [hidden] { display: none !important; }
