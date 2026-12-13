@@ -272,6 +272,7 @@ function renderPlayer(g) {
 
   renderNowActions(g);
   renderRadio(g);
+  renderPlayerBg(g);
   renderMembers(g);
   renderGrouping(g);
   renderQueueHighlight(g);
@@ -905,10 +906,104 @@ function setRadioLayout(v) {
   if (g) renderPlayer(g);
 }
 
+// ------------------------------------------------------------------ Achtergrond van de speler
+// "cover": levende hoes, gemaakt van de kleuren van de albumhoes. "clip": een stukje van 10 s uit de officiële
+// videoclip speelt zonder geluid in een lus; zonder clip valt het terug op de levende hoes. "off": niets.
+let playerBg = localStorage.getItem('sonos.playerBg') || 'cover';
+let bgArt = null;
+let bgClipKey = null;   // artiest|titel waarvoor de clip is gezocht
+let bgClipId = null;    // gevonden YouTube-id
+let bgClipWin = null;   // contentWindow van de clip
+let bgClipPlaying = null;
+const BG_LOOP = 10;
+
+function setPlayerBg(v) {
+  if (!['cover', 'clip', 'off'].includes(v)) return;
+  playerBg = v;
+  localStorage.setItem('sonos.playerBg', v);
+  const g = currentGroup();
+  if (g) renderPlayerBg(g);
+}
+function bgCmd(func, args = []) {
+  if (bgClipWin) bgClipWin.postMessage(JSON.stringify({ event: 'command', func, args }), '*');
+}
+function renderPlayerBg(g) {
+  const box = $('#player-bg');
+  const t = !g.error && !g.empty ? trackInfo(g) : null;
+  const radioC = g.source === 'radio' && g.radio && radioLayout === 'c';
+  const art = !g.error && g.track && g.track.art;
+  const mode = playerBg === 'off' || radioC || !art ? 'off' : playerBg;
+  const playing = isPlaying(g);
+  box.classList.toggle('paused', !playing);
+
+  // levende hoes
+  if (art !== bgArt) {
+    bgArt = art;
+    box.querySelector('.pb-cover').style.setProperty('--bg-art', art ? `url("${String(art).replace(/"/g, '%22')}")` : 'none');
+  }
+
+  // clip-loop: zoeken bij een nieuw nummer, niet als de videoclip zelf al open staat
+  const wantClip = mode === 'clip' && !videoOn && t;
+  const key = wantClip ? `${t.artist}|${t.title}` : null;
+  if (key !== bgClipKey) {
+    bgClipKey = key;
+    bgClipId = null;
+    bgClipWin = null;
+    bgClipPlaying = null;
+    box.querySelector('.pb-clip').innerHTML = '';
+    if (key) {
+      api(`video?${new URLSearchParams({ artist: t.artist, title: t.title })}`).then(r => {
+        if (bgClipKey !== key || !r.found) return;
+        bgClipId = r.id;
+        startBgClip(key);
+      }).catch(() => { });
+    }
+  }
+  const showClip = !!(wantClip && bgClipId);
+  box.dataset.mode = mode === 'off' ? 'off' : showClip ? 'clip' : 'cover';
+  if (showClip && playing !== bgClipPlaying) { bgClipPlaying = playing; bgCmd(playing ? 'playVideo' : 'pauseVideo'); }
+}
+function startBgClip(key) {
+  const holder = $('#player-bg .pb-clip');
+  // ergens in het nummer beginnen waar meestal iets gebeurt (na de intro)
+  const start = 45;
+  const q = new URLSearchParams({ autoplay: '1', mute: '1', controls: '0', start: String(start), playsinline: '1', rel: '0', modestbranding: '1', disablekb: '1', cc_load_policy: '0', iv_load_policy: '3', enablejsapi: '1', origin: location.origin });
+  holder.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(bgClipId)}?${q}" title="" tabindex="-1" allow="autoplay; encrypted-media"></iframe>`;
+  const f = holder.querySelector('iframe');
+  f.addEventListener('load', () => {
+    if (bgClipKey !== key) return;
+    bgClipWin = f.contentWindow;
+    bgClipStart = start;
+    const hello = () => bgClipWin && bgClipWin.postMessage(JSON.stringify({ event: 'listening', id: 2, channel: 'widget' }), '*');
+    hello();
+    setTimeout(hello, 1000);
+    bgClipPlaying = null;
+    setTimeout(() => { const g = currentGroup(); if (g) renderPlayerBg(g); }, 1200);
+  });
+  renderPlayerBg(currentGroup());
+}
+let bgClipStart = 45;
+// lus: terug naar het begin van het stukje na 10 seconden (of als de clip korter is dan het startpunt)
+window.addEventListener('message', e => {
+  if (!bgClipWin || e.source !== bgClipWin) return;
+  let d; try { d = JSON.parse(e.data); } catch { return; }
+  const info = d && d.info;
+  if (!info) return;
+  if (typeof info.duration === 'number' && info.duration > 0 && info.duration < bgClipStart + BG_LOOP) {
+    bgClipStart = Math.max(0, Math.floor(info.duration / 3));
+    bgCmd('seekTo', [bgClipStart, true]);
+  }
+  if (typeof info.currentTime === 'number' && info.currentTime >= bgClipStart + BG_LOOP) bgCmd('seekTo', [bgClipStart, true]);
+  if (info.playerState === 0) { bgCmd('seekTo', [bgClipStart, true]); bgCmd('playVideo'); }
+});
+
 // Instellingen die alleen in deze app/browser gelden (ook in de webversie)
 document.querySelectorAll('[data-local]').forEach(el => {
   el.value = localStorage.getItem('sonos.' + el.dataset.local) || el.querySelector('option').value;
-  el.addEventListener('change', () => { if (el.dataset.local === 'radioLayout') setRadioLayout(el.value); });
+  el.addEventListener('change', () => {
+    if (el.dataset.local === 'radioLayout') setRadioLayout(el.value);
+    if (el.dataset.local === 'playerBg') setPlayerBg(el.value);
+  });
 });
 if (!window.sonosApp) {
   document.querySelectorAll('#settings .app-only').forEach(el => { el.hidden = true; });
@@ -1223,6 +1318,7 @@ function setVideo(on) {
   $('#video-card').hidden = !on;
   if (!on) $('#video-body').innerHTML = '';
   renderNowActions(currentGroup());
+  renderPlayerBg(currentGroup()); // de clip-loop wijkt zolang de videoclip open staat
   if (on) $('#video-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 $('#video-btn').addEventListener('click', () => setVideo(!videoOn));

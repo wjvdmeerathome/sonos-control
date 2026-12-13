@@ -31,6 +31,10 @@
 
       <section id="player" class="player" hidden>
         <div class="now">
+          <div id="player-bg" class="player-bg" aria-hidden="true">
+            <div class="pb-cover"><i class="pb-base"></i><i class="pb-blob b1"></i><i class="pb-blob b2"></i></div>
+            <div class="pb-clip"></div>
+          </div>
           <div id="radio-bg" class="radio-bg" hidden></div>
           <div class="art-wrap"><img id="art" alt=""><div id="art-ph" class="art-ph"></div>
             <img id="art-station" class="art-station" alt="" hidden>
@@ -158,6 +162,14 @@
           <option value="b">Zender bovenaan, met eerder gedraaid</option>
           <option value="c">Zender centraal</option>
           <option value="d">Gestapelde kaarten</option>
+        </select>
+      </label>
+      <label class="switch-row">
+        <span>Achtergrond van de speler<small>Bewegende sfeer achter het nummer dat speelt</small></span>
+        <select class="select" data-local="playerBg">
+          <option value="cover">Levende hoes</option>
+          <option value="clip">Loop uit de videoclip (anders levende hoes)</option>
+          <option value="off">Uit</option>
         </select>
       </label>
       <label class="switch-row app-only">

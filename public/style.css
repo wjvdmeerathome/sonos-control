@@ -564,4 +564,26 @@ details.more p { margin: 6px 0; }
 .nudge { display: inline-flex; align-items: center; }
 .nudge .link-btn + .link-btn { margin-left: 8px; }
 
+/* ---------------- achtergrond van de speler */
+.now { isolation: isolate; }
+.player-bg { position: absolute; z-index: -2; top: -28px; bottom: -28px; left: calc(-1 * clamp(16px, 3vw, 40px)); right: calc(-1 * clamp(16px, 3vw, 40px)); overflow: hidden; pointer-events: none;
+  -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
+.player-bg .pb-cover, .player-bg .pb-clip { position: absolute; inset: 0; opacity: 0; transition: opacity 1.2s ease; }
+.player-bg[data-mode=cover] .pb-cover, .player-bg[data-mode=clip] .pb-clip { opacity: 1; }
+.player-bg[data-mode=clip] .pb-cover { opacity: 0; }
+.pb-cover i { position: absolute; background-image: var(--bg-art); background-size: cover; background-position: center; }
+.pb-base { inset: -25%; filter: blur(55px) saturate(1.7) brightness(.42); animation: pb-drift 24s ease-in-out infinite alternate; }
+.pb-blob { width: 60%; height: 120%; border-radius: 50%; filter: blur(80px) saturate(2) brightness(.6); mix-blend-mode: screen; opacity: .5; }
+.pb-blob.b1 { left: -10%; top: -30%; animation: pb-orbit1 18s ease-in-out infinite alternate; }
+.pb-blob.b2 { right: -15%; bottom: -40%; background-position: right bottom; animation: pb-orbit2 26s ease-in-out infinite alternate; }
+.player-bg.paused i, .player-bg.paused ~ .art-wrap img#art { animation-play-state: paused; }
+@keyframes pb-drift { from { transform: scale(1.05) translate(-3%, -2%) rotate(-2deg); } to { transform: scale(1.25) translate(4%, 3%) rotate(3deg); } }
+@keyframes pb-orbit1 { to { transform: translate(45%, 20%) scale(1.2); } }
+@keyframes pb-orbit2 { to { transform: translate(-50%, -15%) scale(.9); } }
+.player-bg[data-mode=cover] ~ .art-wrap img#art { animation: pb-breathe 7s ease-in-out infinite; }
+@keyframes pb-breathe { 50% { transform: scale(1.02); } }
+.pb-clip iframe { position: absolute; border: 0; width: 100%; aspect-ratio: 16 / 9; left: 0; top: 50%; transform: translateY(-50%) scale(1.2); }
+.pb-clip::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, rgba(10,10,12,.55), rgba(10,10,12,.72) 45%, rgba(10,10,12,.5)); }
+@media (prefers-reduced-motion: reduce) { .pb-cover i, .player-bg ~ .art-wrap img#art { animation: none !important; } }
+
 [hidden] { display: none !important; }
