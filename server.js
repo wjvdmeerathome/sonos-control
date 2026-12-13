@@ -334,6 +334,11 @@ async function groupState(g) {
       radioInfo = { station: radioExtra.name, stationArt: radioExtra.art, cover: !!song, trackStart: nowItem ? nowItem.start : null, history: hist.slice(1).map(({ start, ...x }) => x) };
     }
 
+    if (tag(ti, 'CurrentTransportState') === 'PLAYING') {
+      if (radioExtra) noteListen(g, { kind: 'radio', key: 'r:' + mediaUri, station: radioExtra.name, stationArt: radioExtra.art, artist, title: title === radioExtra.name ? '' : title, art, uri: mediaUri, meta: mediaMeta });
+      else if (source === 'music' && title && uri) noteListen(g, { kind: 'track', key: 't:' + uri, artist, title, album, art, uri, meta });
+    }
+
     const pm = PLAYMODES[tag(ts, 'PlayMode')] || [false, 'none'];
     const volume = gv ? +tag(gv, 'CurrentVolume') : Math.round(members.reduce((s, m) => s + m.volume, 0) / members.length);
     return {
@@ -410,6 +415,111 @@ function noteRadioTrack(groupId, station, artist, title, song) {
   radioSawGap.delete(groupId);
   list.unshift({ station, artist, title, art: song ? song.thumb || song.art : null, at: Date.now(), start: sawChange ? Date.now() : null });
   radioHistory.set(groupId, list.filter(x => x.station === station).slice(0, 11));
+}
+
+// ---------------------------------------------------------------- Luistergeschiedenis
+// Alleen op deze computer bewaard (listening.json naast de instellingen), voor "Recent gespeeld"
+// en de luisterstatistieken. Een nummer telt zodra het speelt; bij radio ook de nummers die langskomen.
+const listenFile = () => path.join(dataDir, 'listening.json');
+let listen = null;
+let listenTimer = null;
+const listenLast = new Map(); // groep -> sleutel van wat er speelt
+const LISTEN_DAYS = 90;
+function loadListen() {
+  if (listen) return listen;
+  try { listen = JSON.parse(fs.readFileSync(listenFile(), 'utf8')); } catch { listen = null; }
+  if (!listen || !Array.isArray(listen.plays) || !Array.isArray(listen.recent)) listen = { plays: [], recent: [] };
+  return listen;
+}
+function saveListenSoon() {
+  clearTimeout(listenTimer);
+  listenTimer = setTimeout(() => {
+    try { fs.mkdirSync(dataDir, { recursive: true }); fs.writeFileSync(listenFile(), JSON.stringify(listen)); } catch { }
+  }, 3000);
+  listenTimer.unref && listenTimer.unref();
+}
+function noteListen(g, x) {
+  const L = loadListen();
+  const now = Date.now();
+  const room = g.members.map(m => m.name).join(' + ');
+  // wat er speelt: een nummer, of bij radio het nummer op de zender
+  const playKey = `${x.key}|${norm(x.artist || '')}|${norm(x.title || '')}`;
+  if (listenLast.get(g.id) === playKey) return;
+  listenLast.set(g.id, playKey);
+  if (x.title) {
+    L.plays.push({ t: now, room, kind: x.kind, artist: x.artist || '', title: x.title, station: x.station || '', art: x.art || null });
+    const cut = now - LISTEN_DAYS * 864e5;
+    if (L.plays.length > 20000 || L.plays[0].t < cut) L.plays = L.plays.filter(p => p.t >= cut).slice(-20000);
+  }
+  // recent: de zender als geheel, of het losse nummer
+  const item = x.kind === 'radio'
+    ? { id: '', key: x.key, kind: 'radio', title: x.station, artist: '', art: x.stationArt || null, uri: x.uri, meta: x.meta, t: now, room }
+    : { id: '', key: x.key, kind: 'track', title: x.title, artist: x.artist || '', album: x.album || '', art: x.art || null, uri: x.uri, meta: x.meta, t: now, room };
+  item.id = require('crypto').createHash('sha1').update(item.key).digest('hex').slice(0, 12);
+  L.recent = [item, ...L.recent.filter(r => r.key !== item.key)].slice(0, 40);
+  saveListenSoon();
+}
+function recentList() {
+  return loadListen().recent.slice(0, 24).map(({ uri, meta, key, ...r }) => r);
+}
+function listeningStats(days) {
+  const d = Math.max(1, Math.min(LISTEN_DAYS, +days || 7));
+  const now = Date.now();
+  const from = now - d * 864e5;
+  const plays = loadListen().plays.filter(p => p.t >= from);
+  const top = (keyOf, label, n = 5) => {
+    const m = new Map();
+    for (const p of plays) {
+      const k = keyOf(p);
+      if (!k) continue;
+      const e = m.get(k) || { ...label(p), count: 0 };
+      e.count++;
+      if (!e.art && p.art) e.art = p.art;
+      m.set(k, e);
+    }
+    return [...m.values()].sort((a, b) => b.count - a.count).slice(0, n);
+  };
+  const firstArtist = a => (a || '').split(/\s+(?:ft\.?|feat\.?|featuring|x|vs\.?|&|met)\s+|,/i)[0].trim();
+  const perDay = [];
+  const day0 = new Date(); day0.setHours(0, 0, 0, 0);
+  for (let i = Math.min(d, 14) - 1; i >= 0; i--) {
+    const s = day0.getTime() - i * 864e5;
+    perDay.push({ day: new Date(s).toISOString().slice(0, 10), count: plays.filter(p => p.t >= s && p.t < s + 864e5).length });
+  }
+  const hours = Array(24).fill(0);
+  for (const p of plays) hours[new Date(p.t).getHours()]++;
+  return {
+    days: d,
+    total: plays.length,
+    since: loadListen().plays.length ? loadListen().plays[0].t : null,
+    radio: plays.filter(p => p.kind === 'radio').length,
+    artists: top(p => norm(firstArtist(p.artist)), p => ({ name: firstArtist(p.artist) })),
+    tracks: top(p => norm(p.artist) + '|' + norm(p.title), p => ({ title: p.title, artist: p.artist })),
+    stations: top(p => p.kind === 'radio' && p.station, p => ({ name: p.station }), 3),
+    rooms: top(p => p.room, p => ({ name: p.room }), 5),
+    perDay, hours,
+  };
+}
+function clearListening() {
+  listen = { plays: [], recent: [] };
+  listenLast.clear();
+  try { fs.unlinkSync(listenFile()); } catch { }
+  return { ok: true };
+}
+async function playRecent(g, id) {
+  const r = loadListen().recent.find(x => x.id === id);
+  if (!r) throw Object.assign(new Error('Niet meer gevonden in de geschiedenis'), { status: 404 });
+  if (r.kind === 'radio') return playUri(g, r.uri, r.meta);
+  // een los nummer: direct na het huidige nummer in de wachtrij zetten en daarheen springen
+  const ip = g.coordinator.ip;
+  const I = { InstanceID: 0 };
+  const [mi, pi] = await Promise.all([soap(ip, 'AVTransport', 'GetMediaInfo', I), soap(ip, 'AVTransport', 'GetPositionInfo', I)]);
+  if (!(decode(tag(mi, 'CurrentURI')) || '').startsWith('x-rincon-queue:')) return playUri(g, r.uri, r.meta);
+  const at = (+tag(pi, 'Track') || 0) + 1;
+  const res = await soap(ip, 'AVTransport', 'AddURIToQueue', { ...I, EnqueuedURI: r.uri, EnqueuedURIMetaData: r.meta, DesiredFirstTrackNumberEnqueued: at, EnqueueAsNext: 1 }, SLOW);
+  const nr = +tag(res, 'FirstTrackNumberEnqueued') || at;
+  await soap(ip, 'AVTransport', 'Seek', { ...I, Unit: 'TRACK_NR', Target: nr });
+  return soap(ip, 'AVTransport', 'Play', { ...I, Speed: 1 }, SLOW);
 }
 
 // ---------------------------------------------------------------- Favorites
@@ -514,6 +624,7 @@ async function groupAction(id, action, body) {
       return soap(ip, 'AVTransport', 'SetPlayMode', { ...I, NewPlayMode: mode });
     }
     case 'favorite': return playFavorite(g, body.id, body.mode);
+    case 'recent-play': return playRecent(g, body.id);
     case 'browse-play': return playBrowsed(g, body.id, body.mode);
     case 'radio-play': return playRadio(g, body);
     case 'pc-audio': return playPcAudio(g);
@@ -1712,6 +1823,15 @@ async function handleApi(req, res, url) {
     }
     if (req.method === 'GET' && parts[0] === 'artist') {
       return send(res, 200, await artistInfo(url.searchParams.get('name')));
+    }
+    if (req.method === 'GET' && parts[0] === 'recent') {
+      return send(res, 200, recentList());
+    }
+    if (req.method === 'GET' && parts[0] === 'listening') {
+      return send(res, 200, listeningStats(url.searchParams.get('days')));
+    }
+    if (req.method === 'POST' && parts[0] === 'listening' && parts[1] === 'clear') {
+      return send(res, 200, clearListening());
     }
     if (req.method === 'GET' && parts[0] === 'stats') {
       return send(res, 200, await songStats(url.searchParams.get('artist'), url.searchParams.get('title')));

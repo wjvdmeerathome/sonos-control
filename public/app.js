@@ -328,6 +328,7 @@ function renderGrouping(g) {
 }
 
 function renderFavorites() {
+  renderQuick();
   const el = $('#favorites');
   if (favorites === null) { el.innerHTML = '<p class="muted">Laden…</p>'; return; }
   if (!favorites.length) { el.innerHTML = '<p class="muted">Geen Sonos-favorieten gevonden. Voeg ze toe in de Sonos-app.</p>'; return; }
@@ -433,6 +434,8 @@ function render() {
   const g = currentGroup();
   renderRooms();
   renderPlayer(g);
+  renderAllRooms();
+  maybeLoadRecent();
   const roomSig = allRooms().map(m => m.uuid + m.name).join();
   if (Array.isArray(scenes) && roomSig !== render.roomSig) { render.roomSig = roomSig; renderScenes(); }
 }
@@ -577,6 +580,7 @@ $('#grouping').addEventListener('click', e => {
 });
 
 function playFavorite(id, mode = 'replace') {
+  if (mode === 'replace') noteFavUse(id);
   const b = $(`#favorites [data-fav="${CSS.escape(id)}"]`);
   if (b) b.classList.add('loading');
   api(`group/${enc(selected)}/favorite`, { id, mode })
@@ -592,6 +596,7 @@ $('#favorites').addEventListener('click', e => {
     if (!f) return;
     openMenu(more, [
       { label: 'Nu afspelen', run: () => playFavorite(f.id) },
+      { label: quickPins.includes(f.id) ? 'Losmaken uit snelknoppen' : 'Vastzetten in snelknoppen', run: () => toggleQuickPin(f.id) },
       ...(f.queueable ? [
         { label: 'Als volgende afspelen', run: () => playFavorite(f.id, 'next') },
         { label: 'Achteraan de wachtrij', run: () => playFavorite(f.id, 'add') },
@@ -1086,7 +1091,7 @@ document.querySelectorAll('[data-local-bool]').forEach(el => {
 // ------------------------------------------------------------------ Startscherm indelen
 // Elke kaart kan in- en uitgeklapt worden; in de indeelmodus kun je kaarten verplaatsen en aan/uit zetten.
 // Opgeslagen in localStorage 'sonos.home' = { order: [...], hidden: [...], collapsed: [...] }.
-const HOME_DEFAULT = ['video-card', 'stats-card', 'lyrics-card', 'members-card', 'grouping-card', 'queue-card', 'favs-card', 'scenes-card', 'eq-card', 'alarms-card'];
+const HOME_DEFAULT = ['quick-card', 'video-card', 'stats-card', 'lyrics-card', 'members-card', 'grouping-card', 'queue-card', 'allrooms-card', 'recent-card', 'favs-card', 'listen-card', 'scenes-card', 'eq-card', 'alarms-card'];
 // deze verschijnen alleen als je ze zelf opent; ze kunnen wel verplaatst, maar niet uitgezet worden
 const HOME_ON_DEMAND = { 'video-card': 'verschijnt als je Videoclip aanzet', 'stats-card': 'verschijnt als je op de feiten onder de titel klikt', 'lyrics-card': 'verschijnt als je de songtekst onder de speler zet' };
 let home = (() => { try { return JSON.parse(localStorage.getItem('sonos.home')) || {}; } catch { return {}; } })();
@@ -1185,6 +1190,179 @@ $('#layout-done').addEventListener('click', () => setLayoutEdit(false));
 $('#layout-reset').addEventListener('click', () => { home = { order: [], hidden: [], collapsed: [] }; saveHome(); applyHome(); });
 $('#layout-open').addEventListener('click', () => { $('#settings').close(); setLayoutEdit(true); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.body.classList.contains('layout-edit') && !document.querySelector('dialog[open]')) setLayoutEdit(false); });
+
+// ------------------------------------------------------------------ Snelknoppen
+// Vastgezette favorieten eerst, daarna wat je op dit apparaat het vaakst start (tot 6 tegels).
+let quickPins = (() => { try { return JSON.parse(localStorage.getItem('sonos.quickPins')) || []; } catch { return []; } })();
+let favUse = (() => { try { return JSON.parse(localStorage.getItem('sonos.favUse')) || {}; } catch { return {}; } })();
+function noteFavUse(id) {
+  favUse[id] = (favUse[id] || 0) + 1;
+  localStorage.setItem('sonos.favUse', JSON.stringify(favUse));
+  renderQuick();
+}
+function toggleQuickPin(id) {
+  quickPins = quickPins.includes(id) ? quickPins.filter(x => x !== id) : [...quickPins, id];
+  localStorage.setItem('sonos.quickPins', JSON.stringify(quickPins));
+  renderQuick();
+  toast(quickPins.includes(id) ? 'Vastgezet in de snelknoppen' : 'Losgemaakt uit de snelknoppen');
+}
+function renderQuick() {
+  const card = $('#quick-card');
+  if (!Array.isArray(favorites) || !favorites.length) { card.hidden = true; return; }
+  const byId = new Map(favorites.map(f => [f.id, f]));
+  const pinned = quickPins.map(id => byId.get(id)).filter(Boolean);
+  const used = favorites.filter(f => !quickPins.includes(f.id) && favUse[f.id]).sort((a, b) => favUse[b.id] - favUse[a.id]);
+  const rest = favorites.filter(f => !quickPins.includes(f.id) && !favUse[f.id]);
+  const list = [...pinned, ...used, ...rest].slice(0, Math.max(6, pinned.length));
+  const g = groups.find(x => x.id === selected);
+  const now = g && g.radio ? norm(g.radio.station) : null;
+  card.hidden = false;
+  $('#quick').innerHTML = list.map(f => `<button class="qk ${now && norm(f.title) === now ? 'on' : ''}" type="button" data-qk="${esc(f.id)}" title="Afspelen: ${esc(f.title)}">
+      <span class="qk-art">${f.art ? `<img src="${esc(f.art)}" alt="" loading="lazy">` : ICON.note}</span>
+      <span class="qk-title">${esc(f.title)}</span>${quickPins.includes(f.id) ? `<span class="qk-pin" title="Vastgezet">${ICON.pin}</span>` : ''}</button>`).join('');
+}
+$('#quick').addEventListener('click', e => {
+  const b = e.target.closest('[data-qk]');
+  if (!b) return;
+  b.classList.add('loading');
+  playFavorite(b.dataset.qk);
+  setTimeout(() => b.classList.remove('loading'), 1500);
+});
+
+// ------------------------------------------------------------------ Alle kamers
+let allRoomsSig = '';
+function renderAllRooms() {
+  const el = $('#allrooms');
+  const sig = groups.map(g => g.id + ':' + g.name).join('|');
+  $('#allrooms-count').textContent = `${groups.length} ${groups.length === 1 ? 'kamer' : 'kamers'}`;
+  if (sig !== allRoomsSig) {
+    allRoomsSig = sig;
+    el.innerHTML = groups.map(g => `<div class="ar" data-ar="${esc(g.id)}">
+        <button class="ar-main" type="button" data-ar-open="${esc(g.id)}" title="Naar deze kamer">
+          <span class="ar-art"></span>
+          <span class="ar-text"><span class="ar-name"></span><span class="ar-sub"></span></span>
+        </button>
+        <button class="icon-btn small ar-play" type="button" data-ar-play="${esc(g.id)}"></button>
+        <span class="ar-vol">${ICON.vol}<input type="range" min="0" max="100" class="slider" aria-label="Volume ${esc(g.name)}" data-ar-vol="${esc(g.id)}"></span>
+      </div>`).join('');
+    el.querySelectorAll('[data-ar-vol]').forEach(s => bindSlider(s, v => {
+      override('gvol:' + s.dataset.arVol, v);
+      act(`group/${enc(s.dataset.arVol)}/volume`, { volume: v });
+    }));
+  }
+  for (const g of groups) {
+    const row = el.querySelector(`[data-ar="${CSS.escape(g.id)}"]`);
+    if (!row) continue;
+    const playing = isPlaying(g);
+    row.classList.toggle('active', g.id === selected);
+    row.classList.toggle('playing', playing);
+    const art = g.track && g.track.art;
+    const artEl = row.querySelector('.ar-art');
+    if (artEl.dataset.src !== (art || '')) { artEl.dataset.src = art || ''; artEl.innerHTML = art ? `<img src="${esc(art)}" alt="" loading="lazy">` : sourceIcon(g); }
+    row.querySelector('.ar-name').innerHTML = `${playing ? '<span class="eq-anim"><i></i><i></i><i></i></span>' : ''}${esc(g.name)}`;
+    row.querySelector('.ar-sub').textContent = g.error ? 'Niet bereikbaar' : g.empty ? 'Niets in de wachtrij'
+      : [g.radio ? g.radio.station : '', g.track.title, g.track.artist].filter(Boolean).join(' · ');
+    const pb = row.querySelector('.ar-play');
+    pb.innerHTML = playing ? (g.source === 'radio' || g.source === 'tv' || g.source === 'pc' ? ICON.stop : ICON.pause) : ICON.play;
+    pb.setAttribute('aria-label', `${playing ? 'Pauzeren' : 'Afspelen'}: ${g.name}`);
+    pb.disabled = !!g.error || !!g.empty;
+    setSlider(row.querySelector('[data-ar-vol]'), g.volume, 'gvol:' + g.id);
+  }
+}
+$('#allrooms').addEventListener('click', e => {
+  const p = e.target.closest('[data-ar-play]');
+  if (p) { const g = groups.find(x => x.id === p.dataset.arPlay); if (g) togglePlay(g); return; }
+  const o = e.target.closest('[data-ar-open]');
+  if (o) { select(o.dataset.arOpen); render(); $('#main').scrollTo({ top: 0, behavior: 'smooth' }); }
+});
+
+// ------------------------------------------------------------------ Recent gespeeld
+let recent = null;
+let recentSig = '';
+let recentTimer = null;
+function maybeLoadRecent() {
+  const sig = groups.filter(isPlaying).map(g => g.id + (g.radio ? g.radio.station : '') + (g.track && g.track.title)).join('|');
+  if (sig === recentSig && recent) return;
+  recentSig = sig;
+  clearTimeout(recentTimer);
+  recentTimer = setTimeout(loadRecent, recent ? 2500 : 0);
+}
+async function loadRecent() {
+  try { recent = await api('recent'); } catch { recent = recent || []; }
+  renderRecent();
+  loadListening(false);
+}
+const ago = t => {
+  const m = Math.round((Date.now() - t) / 60000);
+  if (m < 1) return 'nu';
+  if (m < 60) return `${m} min geleden`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h} uur geleden`;
+  const d = Math.round(h / 24);
+  return d === 1 ? 'gisteren' : `${d} dagen geleden`;
+};
+function renderRecent() {
+  const el = $('#recent');
+  if (!recent) { el.innerHTML = '<p class="muted">Laden…</p>'; return; }
+  if (!recent.length) { el.innerHTML = '<p class="muted">Nog niets. Wat je afspeelt, verschijnt hier (alleen op deze computer bewaard).</p>'; return; }
+  el.innerHTML = recent.map(r => `<button class="rc" type="button" data-recent="${esc(r.id)}" title="${r.kind === 'radio' ? 'Zender afspelen' : 'Nu afspelen (komt na het huidige nummer in de wachtrij)'}">
+      <span class="rc-art">${r.art ? `<img src="${esc(r.art)}" alt="" loading="lazy">` : (r.kind === 'radio' ? ICON.radio : ICON.note)}${r.kind === 'radio' ? `<span class="rc-badge">${ICON.radio}</span>` : ''}</span>
+      <span class="rc-title">${esc(r.title)}</span>
+      <span class="rc-sub">${esc(r.kind === 'radio' ? 'Radio' : r.artist)}</span>
+      <span class="rc-when">${esc(ago(r.t))} · ${esc(r.room)}</span>
+    </button>`).join('');
+}
+$('#recent').addEventListener('click', e => {
+  const b = e.target.closest('[data-recent]');
+  if (!b || !selected) return;
+  b.classList.add('loading');
+  api(`group/${enc(selected)}/recent-play`, { id: b.dataset.recent })
+    .catch(err => toast(err.message))
+    .finally(() => { b.classList.remove('loading'); loadQueue(); if (!sseOk) poll(); });
+});
+$('#recent-refresh').addEventListener('click', () => { recent = null; renderRecent(); loadRecent(); });
+
+// ------------------------------------------------------------------ Luisterstatistieken
+let listenDays = +localStorage.getItem('sonos.listenDays') || 7;
+let listening = null;
+let listenAt = 0;
+$('#listen-days').value = String(listenDays);
+async function loadListening(force) {
+  if (!force && Date.now() - listenAt < 30000) return;
+  listenAt = Date.now();
+  try { listening = await api(`listening?days=${listenDays}`); } catch { listening = null; }
+  renderListening();
+}
+function renderListening() {
+  const el = $('#listen');
+  const L = listening;
+  if (!L) { el.innerHTML = '<p class="muted">Laden…</p>'; return; }
+  $('#listen-sub').textContent = L.total ? `${L.total} ${L.total === 1 ? 'nummer' : 'nummers'}` : '';
+  if (!L.total) { el.innerHTML = '<p class="muted">Nog geen gegevens voor deze periode. De app houdt bij wat er speelt zolang hij openstaat, alleen op deze computer.</p>'; return; }
+  const bars = (list, label) => {
+    const max = Math.max(...list.map(x => x.count));
+    return list.map((x, i) => `<li><span class="ls-rank">${i + 1}</span><span class="ls-name">${label(x)}</span>
+      <span class="ls-bar"><i style="width:${Math.max(6, (x.count / max) * 100)}%"></i></span><span class="ls-n">${x.count}×</span></li>`).join('');
+  };
+  const peak = L.hours.indexOf(Math.max(...L.hours));
+  const dmax = Math.max(1, ...L.perDay.map(d => d.count));
+  const dayName = d => new Date(d + 'T12:00').toLocaleDateString('nl-NL', { weekday: 'short' });
+  const days = `<div class="ls-days">${L.perDay.map(d => `<div class="ls-day" title="${esc(new Date(d.day + 'T12:00').toLocaleDateString('nl-NL', { weekday: 'long', day: 'numeric', month: 'long' }))}: ${d.count}">
+      <i style="height:${(d.count / dmax) * 100}%"></i><span>${esc(L.perDay.length > 7 ? new Date(d.day + 'T12:00').getDate() : dayName(d.day))}</span></div>`).join('')}</div>`;
+  el.innerHTML = `<div class="ls-grid">
+      <div class="ls-col"><div class="st-label">Artiesten</div><ol class="ls-list">${bars(L.artists, x => esc(x.name))}</ol></div>
+      <div class="ls-col"><div class="st-label">Nummers</div><ol class="ls-list">${bars(L.tracks, x => `${esc(x.title)} <small>${esc(x.artist)}</small>`)}</ol></div>
+      <div class="ls-col"><div class="st-label">Per dag</div>${days}
+        <p class="ls-facts">${L.radio ? `${Math.round((L.radio / L.total) * 100)}% via de radio${L.stations[0] ? `, vooral ${esc(L.stations[0].name)}` : ''}<br>` : ''}
+        Meestal rond ${peak}:00 uur${L.rooms.length > 1 ? `<br>Vaakst in ${esc(L.rooms[0].name)}` : ''}</p></div>
+    </div>
+    <p class="lyrics-credit">Bijgehouden door deze app zolang hij draait${L.since ? `, sinds ${esc(new Date(L.since).toLocaleDateString('nl-NL', { day: 'numeric', month: 'long' }))}` : ''}. Alleen op deze computer bewaard, maximaal 90 dagen.</p>`;
+}
+$('#listen-days').addEventListener('change', e => { listenDays = +e.target.value; localStorage.setItem('sonos.listenDays', listenDays); listening = null; renderListening(); loadListening(true); });
+$('#listen-clear').addEventListener('click', async () => {
+  if (!confirm('Je luistergeschiedenis wissen? Recent gespeeld en de statistieken beginnen dan opnieuw.')) return;
+  try { await api('listening/clear', {}); recent = []; renderRecent(); loadListening(true); toast('Luistergeschiedenis gewist'); } catch (err) { toast(err.message); }
+});
 
 // Instellingen die alleen in deze app/browser gelden (ook in de webversie)
 document.querySelectorAll('[data-local]').forEach(el => {

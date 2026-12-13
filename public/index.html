@@ -95,6 +95,10 @@
           <button id="layout-done" class="btn-primary small" type="button">Klaar</button></span>
         </div>
         <div class="panels" id="panels">
+          <div class="card wide" id="quick-card" hidden>
+            <h2>Snelknoppen <span class="h-actions"><span class="hint">vastzetten via ⋯ bij een favoriet</span></span></h2>
+            <div id="quick" class="quick"></div>
+          </div>
           <div class="card wide" id="video-card" hidden>
             <h2>Videoclip <span id="video-sub" class="count"></span>
               <span class="h-actions">
@@ -133,6 +137,14 @@
             <div id="queue" class="queue"></div>
           </div>
 
+          <div class="card wide" id="allrooms-card">
+            <h2>Alle kamers <span id="allrooms-count" class="count"></span></h2>
+            <div id="allrooms" class="allrooms"></div>
+          </div>
+          <div class="card wide" id="recent-card">
+            <h2>Recent gespeeld <span class="h-actions"><button id="recent-refresh" class="link-btn" type="button">vernieuwen</button></span></h2>
+            <div id="recent" class="recent"></div>
+          </div>
           <div class="card wide" id="favs-card">
             <h2>Sonos-favorieten
               <span class="h-actions">
@@ -144,6 +156,16 @@
             <div id="favorites" class="favs"></div>
           </div>
 
+          <div class="card wide" id="listen-card">
+            <h2>Jouw luistergedrag <span id="listen-sub" class="count"></span>
+              <span class="h-actions">
+                <select id="listen-days" class="select small" aria-label="Periode">
+                  <option value="7">deze week</option><option value="30">30 dagen</option><option value="90">90 dagen</option>
+                </select>
+                <button id="listen-clear" class="link-btn" type="button">wissen</button>
+              </span></h2>
+            <div id="listen"></div>
+          </div>
           <div class="card" id="scenes-card">
             <h2>Scènes <span class="h-actions"><button id="scene-new" class="link-btn">nieuwe scène</button></span></h2>
             <div id="scenes"></div>
