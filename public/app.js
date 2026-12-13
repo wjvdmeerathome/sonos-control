@@ -169,6 +169,10 @@ function currentGroup() {
 let toastTimer;
 function toast(msg) {
   const t = $('#toast');
+  // in een open venster tonen, anders valt de melding erachter
+  const dlgs = [...document.querySelectorAll('dialog[open]')];
+  const host = dlgs.length ? dlgs[dlgs.length - 1] : document.body;
+  if (t.parentElement !== host) host.appendChild(t);
   t.textContent = msg;
   t.hidden = false;
   clearTimeout(toastTimer);
@@ -2132,7 +2136,9 @@ $('#artist-body').addEventListener('click', async e => {
       if (!t) return;
       if (!spReady()) return songMenu(at, { artist: t.artist || albumShown.artist, title: t.title });
       at.classList.add('loading');
-      spPlay({ kind: 'find', artist: t.artist || albumShown.artist, title: t.title }, 'now', `${t.title} afspelen`).finally(() => at.classList.remove('loading'));
+      // het album vanaf dit nummer, zodat het daarna gewoon doorloopt
+      const body = albumShown.spotifyId ? { kind: 'album', id: albumShown.spotifyId, title: albumShown.title, startTitle: t.title } : { kind: 'find', artist: t.artist || albumShown.artist, title: t.title };
+      spPlay(body, albumShown.spotifyId ? 'replace' : 'now', `${t.title} afspelen`).finally(() => at.classList.remove('loading'));
       return;
     }
     if (e.target.closest('[data-sp-album-play]')) return spPlay({ kind: 'album', id: albumShown.spotifyId, title: albumShown.title }, 'replace', `${albumShown.title} afspelen`);
@@ -2242,6 +2248,9 @@ function renderAlbum(a, askedArtist) {
   const cur = trackInfo(currentGroup());
   const baseT = x => norm(String(x || '').replace(/\s*[([].*?[)\]]/g, '').replace(/\s+-\s+.*$/, ''));
   const nowT = cur ? baseT(cur.title) : '';
+  // precies dezelfde titel gaat voor (anders lichten bijv. ook akoestische versies op)
+  const exactNow = cur && a.tracks.some(t => norm(t.title) === norm(cur.title));
+  const isNow = t => (exactNow ? norm(t.title) === norm(cur.title) : nowT && baseT(t.title) === nowT);
   const fmtD = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   body.innerHTML = `
     <div class="ar-head">
@@ -2255,7 +2264,7 @@ function renderAlbum(a, askedArtist) {
       </div>
     </div>
     <div class="ar-sec"><h3>Nummers</h3><div class="al-tracks">${a.tracks.map((t, i) => `
-      <div class="li clickable al-track ${nowT && baseT(t.title) === nowT ? 'now' : ''}" role="button" tabindex="0" data-atrack="${i}" title="${spReady() ? `Afspelen: ${esc(t.title)}` : 'Opties'}">
+      <div class="li clickable al-track ${isNow(t) ? 'now' : ''}" role="button" tabindex="0" data-atrack="${i}" title="${spReady() ? `Afspelen: ${esc(t.title)}` : 'Opties'}">
         <span class="al-nr">${i + 1}</span>
         <div class="li-text"><div class="li-title">${esc(t.title)}</div>${t.artist && norm(t.artist) !== norm(a.artist) ? `<div class="li-sub">${esc(t.artist)}</div>` : ''}</div>
         <span class="al-dur">${t.duration ? fmtD(t.duration) : ''}</span>

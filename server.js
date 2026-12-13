@@ -1149,12 +1149,25 @@ function sonosSpotifyItem(acc, kind, id, title) {
   return { uri: s.uri, meta };
 }
 // mode: 'now' (direct, wachtrij blijft), 'replace', 'next', 'add'
+// album vanaf een bepaald nummer: de nummers van het album bij Spotify en de plek van dat nummer
+async function spotifyAlbumFrom(id, startTitle) {
+  const j = await spotifyApi(`/albums/${encodeURIComponent(id)}/tracks?limit=50`);
+  const items = (j.items || []).filter(x => x && x.id);
+  const t = norm(startTitle);
+  let index = items.findIndex(x => norm(x.name) === t);
+  if (index < 0) index = items.findIndex(x => songBase(x.name) === songBase(startTitle));
+  return { items, index: Math.max(0, index) };
+}
 async function spotifyPlay(g, body) {
   const acc = await sonosSpotifyAccount();
   if (!acc) throw Object.assign(new Error('Sonos kent je Spotify-account nog niet. Zet één Spotify-nummer of -playlist in je Sonos-favorieten (in de Sonos-app) en probeer het opnieuw.'), { status: 400 });
   const mode = ['now', 'replace', 'next', 'add'].includes(body.mode) ? body.mode : 'replace';
   let items = [];
   if (body.kind === 'track' && body.id) items = [{ kind: 'track', id: body.id, title: body.title }];
+  else if (body.kind === 'album' && body.id && body.startTitle) {
+    const a = await spotifyAlbumFrom(body.id, body.startTitle);
+    items = a.items.slice(a.index).map(t => ({ kind: 'track', id: t.id, title: t.name }));
+  }
   else if ((body.kind === 'playlist' || body.kind === 'album') && body.id) items = [{ kind: body.kind, id: body.id, title: body.title }];
   else if (body.kind === 'tracks' && Array.isArray(body.tracks)) items = body.tracks.slice(0, 50).filter(t => t && t.id).map(t => ({ kind: 'track', id: String(t.id), title: t.title }));
   else if (body.kind === 'liked') items = (await spotifyLibrary('liked')).map(t => ({ kind: 'track', id: t.id, title: t.title }));
@@ -1219,8 +1232,11 @@ async function spotifyPcDevice() {
 async function spotifyPcPlay(body, positionMs = 0) {
   const dev = await spotifyPcDevice();
   if (!dev) throw Object.assign(new Error('Open de Spotify-app op deze pc; die speelt de muziek af.'), { status: 409, code: 'no-device' });
-  let uris = null, context = null;
-  if (body.kind === 'track' && body.id) uris = [`spotify:track:${body.id}`];
+  let uris = null, context = null, offset = null;
+  if (body.kind === 'album' && body.id && body.startTitle) {
+    context = `spotify:album:${body.id}`;
+    offset = { position: (await spotifyAlbumFrom(body.id, body.startTitle)).index };
+  } else if (body.kind === 'track' && body.id) uris = [`spotify:track:${body.id}`];
   else if ((body.kind === 'playlist' || body.kind === 'album') && body.id) context = `spotify:${body.kind}:${body.id}`;
   else if (body.kind === 'tracks' && Array.isArray(body.tracks)) uris = body.tracks.slice(0, 100).filter(t => t && t.id).map(t => `spotify:track:${t.id}`);
   else if (body.kind === 'liked') uris = (await spotifyLibrary('liked')).map(t => `spotify:track:${t.id}`);
@@ -1235,7 +1251,7 @@ async function spotifyPcPlay(body, positionMs = 0) {
     for (const u of uris.slice(0, 20)) await spotifyReq('POST', `/me/player/queue?device_id=${dev.id}&uri=${encodeURIComponent(u)}`);
     return { ok: true, queued: uris.length };
   }
-  await spotifyReq('PUT', `/me/player/play?device_id=${dev.id}`, { ...(uris ? { uris } : { context_uri: context }), position_ms: Math.max(0, Math.round(positionMs)) });
+  await spotifyReq('PUT', `/me/player/play?device_id=${dev.id}`, { ...(uris ? { uris } : { context_uri: context }), ...(offset ? { offset } : {}), position_ms: Math.max(0, Math.round(positionMs)) });
   return { ok: true, device: dev.name };
 }
 async function spotifyPcState() {
@@ -1427,7 +1443,7 @@ async function albumInfo(artist, album) {
         found: true, title: a.title, artist: a.artist ? a.artist.name : artist, art: a.cover_xl || a.cover_big,
         released: a.release_date || '', label: a.label || '', type: a.record_type || '', duration: a.duration || 0,
         genres: ((a.genres && a.genres.data) || []).map(g => g.name),
-        tracks: ((a.tracks && a.tracks.data) || []).map(t => ({ title: t.title_short || t.title, artist: t.artist ? t.artist.name : '', duration: t.duration })),
+        tracks: ((a.tracks && a.tracks.data) || []).map(t => ({ title: t.title || t.title_short, artist: t.artist ? t.artist.name : '', duration: t.duration })),
         deezer: a.link || '',
       };
       // bij een single: op welke echte albums staat dit nummer ook?
