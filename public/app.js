@@ -1319,7 +1319,7 @@ $('#recent').addEventListener('click', e => {
   if (m) {
     e.stopPropagation();
     const r = (recent || []).find(x => x.id === m.dataset.recentMore);
-    if (r) songMenu(m, { artist: r.artist, title: r.title });
+    if (r) songMenu(m, { artist: r.artist, title: r.title, album: r.album });
     return;
   }
   const b = e.target.closest('[data-recent]');
@@ -1415,6 +1415,13 @@ function renderNowActions(g) {
   ar.classList.toggle('artist-link', clickable);
   if (clickable) { ar.setAttribute('role', 'button'); ar.tabIndex = 0; ar.title = `Meer over ${t.artist}`; }
   else { ar.removeAttribute('role'); ar.removeAttribute('tabindex'); ar.title = ''; }
+  // album aanklikbaar voor albuminfo
+  const al = $('#album');
+  const albumName = g && !g.error && g.track && g.track.album && !(g.radio && g.track.album === g.radio.station) ? g.track.album : '';
+  const alClick = !!(t && t.artist && albumName);
+  al.classList.toggle('artist-link', alClick);
+  if (alClick) { al.setAttribute('role', 'button'); al.tabIndex = 0; al.title = `Over het album ${albumName}`; }
+  else { al.removeAttribute('role'); al.removeAttribute('tabindex'); al.title = ''; }
   applyLyricsVisibility();
   if (lyricsOn) loadLyrics(g);
   if (videoOn) loadVideo(g);
@@ -1848,14 +1855,55 @@ function renderArtist(a) {
     <p class="ar-credit">Gegevens: <a href="https://musicbrainz.org${a.mbid ? '/artist/' + esc(a.mbid) : ''}" target="_blank" rel="noopener">MusicBrainz</a>, Wikipedia, Deezer${gig.configured ? ', Ticketmaster' : ''}.</p>`;
   $('#artist-dlg').scrollTop = 0;
   artistShown = a;
-  const links = $('#artist-body .ar-links');
-  if (links) links.insertAdjacentHTML('afterbegin', `<button type="button" class="btn-secondary small" data-spotify-artist>${spotifyApp ? 'Openen in Spotify' : 'Spotify (web)'}</button>`);
+  albumShown = null;
+  // Spotify-knoppen onder de kop
+  $('#artist-body .ar-head > div').insertAdjacentHTML('beforeend', `<div class="ar-sp">
+      ${spReady() ? `<button type="button" class="btn-primary small" data-sp-artist-play>${ICON.play} Afspelen op Sonos</button>` : ''}
+      <button type="button" class="btn-secondary small sp-btn" data-spotify-artist>${ICON.spotify} ${spotifyApp ? 'Openen in Spotify' : 'Spotify (web)'}</button></div>`);
+  // populaire nummers: aanklikken = afspelen (met Spotify-koppeling), ⋯ = opties
+  $('#artist-body').querySelectorAll('.ar-top [data-top]').forEach(row => {
+    const t = a.top[+row.dataset.top];
+    row.title = spReady() ? `Afspelen: ${t.title}` : 'Opties';
+    row.querySelector('.li-art').insertAdjacentHTML('beforeend', `<span class="sp-play">${spReady() ? ICON.play : ICON.more}</span>`);
+    row.insertAdjacentHTML('beforeend', `<button type="button" class="icon-btn small sp-more" data-top-more="${row.dataset.top}" aria-label="Meer opties voor ${esc(t.title)}">${ICON.more}</button>`);
+  });
 }
 let artistShown = null;
 $('#artist-body').addEventListener('click', async e => {
+  if (albumShown && !artistShown) {
+    const am = e.target.closest('[data-atrack-more]');
+    if (am) { e.stopPropagation(); const t = albumShown.tracks[+am.dataset.atrackMore]; if (t) songMenu(am, { artist: t.artist || albumShown.artist, title: t.title }); return; }
+    const at = e.target.closest('[data-atrack]');
+    if (at) {
+      const t = albumShown.tracks[+at.dataset.atrack];
+      if (!t) return;
+      if (!spReady()) return songMenu(at, { artist: t.artist || albumShown.artist, title: t.title });
+      at.classList.add('loading');
+      spPlay({ kind: 'find', artist: t.artist || albumShown.artist, title: t.title }, 'now', `${t.title} afspelen`).finally(() => at.classList.remove('loading'));
+      return;
+    }
+    if (e.target.closest('[data-sp-album-play]')) return spPlay({ kind: 'album', id: albumShown.spotifyId, title: albumShown.title }, 'replace', `${albumShown.title} afspelen`);
+    if (e.target.closest('[data-spotify-album]')) return openInSpotify('album', `${albumShown.title} ${albumShown.artist}`, albumShown.spotifyId);
+  }
+  const more = e.target.closest('[data-top-more]');
+  if (more && artistShown) { e.stopPropagation(); const t = artistShown.top[+more.dataset.topMore]; if (t) songMenu(more, { artist: artistShown.name, title: t.title, album: t.album }); return; }
   const top = e.target.closest('[data-top]');
-  if (top && artistShown) { const t = artistShown.top[+top.dataset.top]; if (t) songMenu(top, { artist: artistShown.name, title: t.title, spotifyId: t.spotifyId }); return; }
+  if (top && artistShown) {
+    const t = artistShown.top[+top.dataset.top];
+    if (!t) return;
+    if (!spReady()) return songMenu(top, { artist: artistShown.name, title: t.title, album: t.album });
+    top.classList.add('loading');
+    spPlay({ kind: 'find', artist: artistShown.name, title: t.title }, 'now', `${t.title} afspelen`).finally(() => top.classList.remove('loading'));
+    return;
+  }
+  if (e.target.closest('[data-sp-artist-play]') && artistShown) return spPlay({ kind: 'artist', title: artistShown.name }, 'replace', `Nummers van ${artistShown.name} afspelen`);
   if (e.target.closest('[data-spotify-artist]') && artistShown) return openInSpotify('artist', artistShown.name, artistShown.spotifyId);
+  // Spotify-link uit MusicBrainz: in de Spotify-app openen als die er is
+  const spLink = e.target.closest('a[href*="open.spotify.com/"]');
+  if (spLink && spotifyApp) {
+    const m = /open\.spotify\.com\/(artist|track|album)\/([A-Za-z0-9]+)/.exec(spLink.href);
+    if (m) { e.preventDefault(); return openInSpotify(m[1], '', m[2]); }
+  }
   const rel = e.target.closest('[data-artist]');
   if (rel) return openArtist(rel.dataset.artist);
   if (e.target.closest('#tm-key-save')) {
@@ -1866,10 +1914,17 @@ $('#artist-body').addEventListener('click', async e => {
     } catch (err) { toast(err.message); }
   }
 });
-$('#artist-back').addEventListener('click', () => { artistHistory.pop(); openArtist(artistHistory[artistHistory.length - 1], false); });
+$('#artist-back').addEventListener('click', () => {
+  artistHistory.pop();
+  const e = artistHistory[artistHistory.length - 1];
+  if (typeof e === 'string') openArtist(e, false); else if (e) openAlbum(e.artist, e.album, false);
+});
 $('#artist-dlg').addEventListener('close', () => { artistHistory.length = 0; });
 const artistOfCurrent = () => { const t = trackInfo(currentGroup()); return t && t.artist; };
 $('#artist').addEventListener('click', () => { if ($('#artist').classList.contains('artist-link')) openArtist(artistOfCurrent()); });
+const openCurrentAlbum = () => { const g = currentGroup(); const t = trackInfo(g); if (t && g.track.album) openAlbum(t.artist, g.track.album); };
+$('#album').addEventListener('click', () => { if ($('#album').classList.contains('artist-link')) openCurrentAlbum(); });
+$('#album').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && $('#album').classList.contains('artist-link')) { e.preventDefault(); openCurrentAlbum(); } });
 $('#artist').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && $('#artist').classList.contains('artist-link')) { e.preventDefault(); openArtist(artistOfCurrent()); } });
 $('#lf-artist').addEventListener('click', () => openArtist(artistOfCurrent()));
 
@@ -1891,8 +1946,68 @@ function songMenu(anchor, s) {
   openMenu(anchor, [
     ...spotifyActions('track', s),
     { label: spotifyApp ? 'Openen in Spotify' : 'Openen in Spotify (web)', run: () => openInSpotify('track', `${s.title} ${artist}`.trim(), s.spotifyId) },
-    ...(artist ? ['-', { label: `Over ${artist}`, run: () => openArtist(artist) }] : []),
+    ...(artist || s.album ? ['-'] : []),
+    ...(s.album && artist ? [{ label: `Album: ${s.album}`, run: () => openAlbum(artist, s.album) }] : []),
+    ...(artist ? [{ label: `Over ${artist}`, run: () => openArtist(artist) }] : []),
   ]);
+}
+
+// ------------------------------------------------------------------ Albuminfo (in hetzelfde venster als de artiestinfo)
+let albumShown = null;
+async function openAlbum(artist, album, push = true) {
+  if (!album) return;
+  const d = $('#artist-dlg');
+  const entry = { artist, album };
+  if (push) artistHistory.push(entry);
+  $('#artist-back').hidden = artistHistory.length < 2;
+  $('#artist-body').innerHTML = `<div class="ar-loading muted">Informatie over ${esc(album)} ophalen…</div>`;
+  if (!d.open) d.showModal();
+  try {
+    const a = await api(`album?${new URLSearchParams({ artist: artist || '', album })}`);
+    if (artistHistory[artistHistory.length - 1] !== entry && push) return;
+    renderAlbum(a, artist);
+  } catch (e) {
+    $('#artist-body').innerHTML = `<p class="muted">Informatie ophalen mislukt: ${esc(e.message)}</p>`;
+  }
+}
+function renderAlbum(a, askedArtist) {
+  albumShown = a;
+  artistShown = null;
+  const body = $('#artist-body');
+  const spBtn = `<button type="button" class="btn-secondary small sp-btn" data-spotify-album>${ICON.spotify} ${spotifyApp ? 'Openen in Spotify' : 'Spotify (web)'}</button>`;
+  if (!a.found) {
+    body.innerHTML = `<div class="ar-head"><div class="ar-img al-img">${ICON.note}</div><div><h2 class="ar-name">${esc(a.title)}</h2>
+      ${a.artist ? `<button type="button" class="artist-link al-artist" data-artist="${esc(a.artist)}">${esc(a.artist)}</button>` : ''}
+      <p class="muted" style="margin-top:8px">Geen gegevens gevonden over dit album.</p><div class="ar-sp">${spBtn}</div></div></div>`;
+    return;
+  }
+  const mins = Math.round(a.duration / 60);
+  const typ = { album: 'Album', single: 'Single', ep: 'EP', compile: 'Verzamelalbum' }[a.type] || 'Album';
+  const facts = [typ, a.released ? a.released.slice(0, 4) : '', a.tracks.length ? `${a.tracks.length} nummers` : '', mins ? `${mins} min` : ''].filter(Boolean).join(' · ');
+  const cur = trackInfo(currentGroup());
+  const baseT = x => norm(String(x || '').replace(/\s*[([].*?[)\]]/g, '').replace(/\s+-\s+.*$/, ''));
+  const nowT = cur ? baseT(cur.title) : '';
+  const fmtD = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  body.innerHTML = `
+    <div class="ar-head">
+      ${a.art ? `<img class="ar-img al-img" src="${esc(a.art)}" alt="">` : `<div class="ar-img al-img">${ICON.note}</div>`}
+      <div><h2 class="ar-name">${esc(a.title)}</h2>
+        <button type="button" class="artist-link al-artist" data-artist="${esc(a.artist)}" title="Meer over ${esc(a.artist)}">${esc(a.artist)}</button>
+        <div class="ar-facts">${esc(facts)}</div>
+        ${a.label ? `<div class="ar-facts">${esc(a.label)}${a.released ? ' · ' + esc(nlDate(a.released)) : ''}</div>` : ''}
+        ${a.genres.length ? `<div class="ar-tags">${a.genres.map(x => `<span class="ar-tag">${esc(x)}</span>`).join('')}</div>` : ''}
+        <div class="ar-sp">${spReady() && a.spotifyId ? `<button type="button" class="btn-primary small" data-sp-album-play>${ICON.play} Album afspelen op Sonos</button>` : ''}${spBtn}</div>
+      </div>
+    </div>
+    <div class="ar-sec"><h3>Nummers</h3><div class="al-tracks">${a.tracks.map((t, i) => `
+      <div class="li clickable al-track ${nowT && baseT(t.title) === nowT ? 'now' : ''}" role="button" tabindex="0" data-atrack="${i}" title="${spReady() ? `Afspelen: ${esc(t.title)}` : 'Opties'}">
+        <span class="al-nr">${i + 1}</span>
+        <div class="li-text"><div class="li-title">${esc(t.title)}</div>${t.artist && norm(t.artist) !== norm(a.artist) ? `<div class="li-sub">${esc(t.artist)}</div>` : ''}</div>
+        <span class="al-dur">${t.duration ? fmtD(t.duration) : ''}</span>
+        <button type="button" class="icon-btn small sp-more" data-atrack-more="${i}" aria-label="Meer opties voor ${esc(t.title)}">${ICON.more}</button>
+      </div>`).join('')}</div></div>
+    <p class="ar-credit">Gegevens: ${a.deezer ? `<a href="${esc(a.deezer)}" target="_blank" rel="noopener">Deezer</a>` : 'Deezer'}${a.spotifyId ? ', Spotify' : ''}.</p>`;
+  $('#artist-dlg').scrollTop = 0;
 }
 function artistMenu(anchor, name, spotifyId) {
   openMenu(anchor, [
@@ -1980,7 +2095,8 @@ async function loadSpotifyList(tab) {
   if (sp.tab === tab) renderSpotify();
 }
 function spItemMenu(anchor, x) {
-  if (x.kind === 'track') return songMenu(anchor, { artist: x.artist, title: x.title, spotifyId: x.id });
+  if (x.kind === 'track') return songMenu(anchor, { artist: x.artist, title: x.title, album: x.album, spotifyId: x.id });
+  if (x.kind === 'album' && !spReady()) return openAlbum(x.sub, x.title);
   if (x.kind === 'artist') return artistMenu(anchor, x.title, x.id);
   const ready = spReady();
   openMenu(anchor, [
@@ -1989,6 +2105,7 @@ function spItemMenu(anchor, x) {
       { label: 'Als volgende afspelen', run: () => spPlay(x, 'next') },
       { label: 'Achteraan de wachtrij', run: () => spPlay(x, 'add') }, '-'] : []),
     { label: spotifyApp ? 'Openen in Spotify' : 'Openen in Spotify (web)', run: () => openInSpotify(x.kind, x.title, x.id) },
+    ...(x.kind === 'album' ? [{ label: 'Albuminfo', run: () => openAlbum(x.sub, x.title) }] : []),
   ]);
 }
 $('#sp-tabs').addEventListener('click', e => {
@@ -2042,6 +2159,9 @@ loadSpotifyStatus();
 // ------------------------------------------------------------------ Contextmenu en invoervenster
 function openMenu(anchor, items) {
   const m = $('#ctx-menu');
+  // in een geopend venster (dialog) moet het menu ín dat venster staan, anders valt het erachter
+  const host = anchor.closest('dialog[open]') || document.body;
+  if (m.parentElement !== host) host.appendChild(m);
   m.innerHTML = items.map((it, i) => (it === '-' ? '<hr>'
     : `<button role="menuitem" data-i="${i}" class="${it.danger ? 'danger' : ''} ${it.cls || ''}">${esc(it.label)}</button>`)).join('');
   m.hidden = false;
@@ -2066,7 +2186,8 @@ function closeMenu() {
   m.hidden = true;
   if (m._anchor) m._anchor.removeAttribute('aria-expanded');
 }
-document.addEventListener('click', e => { if (!e.target.closest('#ctx-menu')) closeMenu(); });
+// de klik die het menu opent, mag het niet meteen weer sluiten
+document.addEventListener('click', e => { const m = $('#ctx-menu'); if (!e.target.closest('#ctx-menu') && !(m._anchor && m._anchor.contains(e.target))) closeMenu(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu(); });
 window.addEventListener('resize', closeMenu);
 document.addEventListener('scroll', closeMenu, true);

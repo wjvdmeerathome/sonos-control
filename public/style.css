@@ -747,4 +747,27 @@ button.ls-name:hover { color: var(--accent); }
 .sp-more { opacity: 0; }
 .sp-track:hover .sp-more, .sp-more:focus { opacity: 1; }
 
+/* artiestinfo: Spotify */
+.ar-sp { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.ar-sp button { display: inline-flex; align-items: center; gap: 6px; }
+.ar-sp button svg, .sp-bar .btn-primary svg { display: inline-block; width: 14px; height: 14px; flex: none; }
+.ar-sp .sp-btn svg { color: #1ed760; }
+.ar-top .li { position: relative; grid-template-columns: 40px 1fr auto; }
+.ar-top .li .li-art { position: relative; }
+.ar-top .li:hover .sp-play, .ar-top .li:focus-visible .sp-play { opacity: 1; }
+.ar-top .li.loading { opacity: .55; }
+.ar-top .li:hover .sp-more, .ar-top .sp-more:focus { opacity: 1; }
+
+/* albuminfo */
+.ar-img.al-img { border-radius: 10px; object-fit: cover; }
+.al-artist { font-size: 15px; color: var(--accent); margin: 2px 0 6px; }
+.al-tracks { display: flex; flex-direction: column; }
+.al-track { grid-template-columns: 28px 1fr auto auto; padding: 5px 8px; }
+.al-track.loading { opacity: .55; }
+.al-track.now .li-title { color: var(--accent); font-weight: 600; }
+.al-nr { color: var(--muted); font-size: 13px; text-align: right; }
+.al-dur { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.al-track:hover .sp-more, .al-track .sp-more:focus { opacity: 1; }
+#album.artist-link:hover { color: var(--text); }
+
 [hidden] { display: none !important; }

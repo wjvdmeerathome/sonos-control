@@ -1195,6 +1195,54 @@ async function spotifyPlay(g, body) {
   return { ok: true, count: items.length };
 }
 
+// ---------------------------------------------------------------- Albuminfo
+// Gegevens en nummers van Deezer; met een Spotify-koppeling ook het album op Spotify (om af te spelen).
+const albumCache = new Map();
+async function albumInfo(artist, album) {
+  artist = String(artist || '').trim(); album = String(album || '').trim();
+  if (!album) throw Object.assign(new Error('Geen album'), { status: 400 });
+  const key = norm(artist) + '|' + norm(album);
+  const hit = albumCache.get(key);
+  let info = hit && Date.now() - hit.at < 864e5 ? hit.value : null;
+  if (!info) {
+    const first = artist.split(/\s+(?:ft\.?|feat\.?|featuring|x|vs\.?|&|and|met)\s+|,|\//i)[0].trim();
+    const clean = album.replace(/\s*[([](?:deluxe|remaster|expanded|special|bonus|anniversary)[^)\]]*[)\]]\s*/gi, ' ').trim();
+    // het geavanceerde album:-veld werkt niet betrouwbaar bij Deezer; gewoon zoeken op artiest + titel
+    const find = async q => (await getJson(`https://api.deezer.com/search/album?q=${encodeURIComponent(q)}&limit=25`, 8000, 'Deezer')).data || [];
+    let data = await find(`${first} ${album}`);
+    if (clean !== album) data = data.concat(await find(`${first} ${clean}`));
+    const na = norm(first), nt = norm(album), nc = norm(clean);
+    const list = data.filter(x => !na || norm(x.artist && x.artist.name).includes(na) || na.includes(norm(x.artist && x.artist.name)));
+    const best = list.find(x => norm(x.title) === nt) || list.find(x => norm(x.title) === nc) || list.find(x => norm(x.title).startsWith(nc)) || null;
+    if (!best) info = { found: false, title: album, artist };
+    else {
+      const a = await getJson(`https://api.deezer.com/album/${best.id}`, 8000, 'Deezer');
+      info = {
+        found: true, title: a.title, artist: a.artist ? a.artist.name : artist, art: a.cover_xl || a.cover_big,
+        released: a.release_date || '', label: a.label || '', type: a.record_type || '', duration: a.duration || 0,
+        genres: ((a.genres && a.genres.data) || []).map(g => g.name),
+        tracks: ((a.tracks && a.tracks.data) || []).map(t => ({ title: t.title_short || t.title, artist: t.artist ? t.artist.name : '', duration: t.duration })),
+        deezer: a.link || '',
+      };
+    }
+    albumCache.set(key, { at: Date.now(), value: info });
+    if (albumCache.size > 200) albumCache.delete(albumCache.keys().next().value);
+  }
+  // Spotify-id (alleen met koppeling; niet gecachet omdat de koppeling kan wisselen)
+  let spotifyId = null;
+  if (loadSpotifyTok() && spotifyClientId() && info.found) {
+    try {
+      const first = info.artist.split(/\s*[,&]\s*/)[0];
+      const j = await spotifyApi(`/search?type=album&limit=10&q=${encodeURIComponent(`album:${info.title} artist:${first}`)}`);
+      const items = j.albums.items.filter(Boolean);
+      const m = items.find(x => norm(x.name) === norm(info.title) && (x.total_tracks || 0) === info.tracks.length)
+        || items.find(x => norm(x.name) === norm(info.title)) || items.find(x => norm(x.name).startsWith(norm(info.title)));
+      if (m) spotifyId = m.id;
+    } catch { }
+  }
+  return { ...info, spotifyId };
+}
+
 // MusicBrainz wil hooguit één verzoek per seconde
 let mbChain = Promise.resolve();
 let mbLast = 0;
@@ -2074,6 +2122,9 @@ async function handleApi(req, res, url) {
     }
     if (req.method === 'POST' && parts[0] === 'listening' && parts[1] === 'clear') {
       return send(res, 200, clearListening());
+    }
+    if (req.method === 'GET' && parts[0] === 'album') {
+      return send(res, 200, await albumInfo(url.searchParams.get('artist'), url.searchParams.get('album')));
     }
     if (req.method === 'GET' && parts[0] === 'stats') {
       return send(res, 200, await songStats(url.searchParams.get('artist'), url.searchParams.get('title')));
