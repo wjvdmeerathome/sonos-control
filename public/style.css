@@ -560,4 +560,8 @@ details.more p { margin: 6px 0; }
 .rh-time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 #settings .select { max-width: 230px; }
 
+.link-btn:disabled { opacity: .35; cursor: not-allowed; }
+.nudge { display: inline-flex; align-items: center; }
+.nudge .link-btn + .link-btn { margin-left: 8px; }
+
 [hidden] { display: none !important; }

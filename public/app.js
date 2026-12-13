@@ -919,6 +919,7 @@ if (!window.sonosApp) {
 }
 
 function renderNowActions(g) {
+  updateVideoSync(g);
   const t = trackInfo(g);
   const lb = $('#lyrics-btn');
   lb.classList.toggle('on', lyricsOn);
@@ -1003,17 +1004,41 @@ function lyricsTick(pos) {
   const L = lyrics.synced;
   let i = -1;
   for (let k = 0; k < L.length && L[k].t <= pos + 0.25; k++) i = k;
-  if (i === lyricsLine) return;
-  lyricsLine = i;
-  el.querySelectorAll('.ln').forEach(n => {
-    const k = +n.dataset.i;
-    n.classList.toggle('ln-now', k === i);
-    n.classList.toggle('ln-past', k < i);
-  });
-  const cur = el.querySelector('.ln.ln-now');
-  // meescrollen, behalve als de gebruiker net zelf heeft gescrold
-  if (cur && Date.now() - lyricsUserScroll > 4000) el.scrollTo({ top: cur.offsetTop - el.clientHeight / 2 + cur.offsetHeight / 2, behavior: 'smooth' });
+  if (i !== lyricsLine) {
+    lyricsLine = i;
+    el.querySelectorAll('.ln').forEach(n => {
+      const k = +n.dataset.i;
+      n.classList.toggle('ln-now', k === i);
+      n.classList.toggle('ln-past', k < i);
+    });
+    lyricsScrolledAt = 0; // nieuwe regel: direct centreren
+    lyricsScrollFrom = -1;
+  }
+  centerLyric(el);
 }
+// Houdt de huidige regel in het midden. Wordt elke tik aangeroepen, zodat de tekst ook bijtrekt na zelf scrollen,
+// na wisselen van weergave of als het venster van grootte verandert. Rekent met de echte positie op het scherm
+// (offsetTop klopte niet in de kaart onder de speler).
+let lyricsScrolledAt = 0;
+function centerLyric(el) {
+  const cur = el.querySelector('.ln.ln-now');
+  if (!cur || !el.clientHeight) return;
+  if (Date.now() - lyricsUserScroll < 4000) return; // gebruiker scrolt zelf
+  if (Date.now() - lyricsScrolledAt < 900) return;  // vorige scroll-animatie loopt nog
+  const box = el.getBoundingClientRect(), r = cur.getBoundingClientRect();
+  const delta = (r.top + r.height / 2) - (box.top + el.clientHeight / 2);
+  if (Math.abs(delta) < 24) return;
+  const target = Math.max(0, Math.min(el.scrollHeight - el.clientHeight, el.scrollTop + delta));
+  if (Math.abs(target - el.scrollTop) < 2) return; // begin of eind van de tekst: verder kan niet
+  // Vloeiend scrollen staat stil als het venster niet echt in beeld is (achter een ander venster);
+  // kwam de vorige poging niet van zijn plek, dan direct springen.
+  const stuck = lyricsScrollFrom === el.scrollTop && lyricsScrolledAt;
+  const smooth = !stuck && document.visibilityState === 'visible';
+  lyricsScrollFrom = el.scrollTop;
+  lyricsScrolledAt = Date.now();
+  el.scrollTo({ top: target, behavior: smooth ? 'smooth' : 'instant' });
+}
+let lyricsScrollFrom = -1;
 
 function setLyrics(on, mode) {
   lyricsOn = on;
@@ -1065,7 +1090,7 @@ for (const id of ['#lyrics', '#art-lyrics', '#full-lyrics']) {
     lyricsUserScroll = 0;
     prog = { ...prog, pos: t, at: Date.now() };
     act(`group/${enc(selected)}/seek`, { position: t });
-    seekVideo(t);
+    seekVideo(t + videoOffset());
   });
 }
 function renderFullHeader(g) {
@@ -1089,6 +1114,35 @@ const ytCmd = (func, args = []) => {
   const f = $('#video-body iframe');
   if (f && f.contentWindow) f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args }), '*');
 };
+// Gelijkzetten kan alleen als Sonos de positie in het nummer weet; bij radio is dat niet zo.
+function updateVideoSync(g) {
+  const ok = !!(g && g.track && g.track.duration);
+  for (const id of ['#video-sync', '#video-earlier', '#video-later']) {
+    const b = $(id);
+    b.disabled = !ok;
+    if (!ok) b.title = 'Niet mogelijk bij radio: Sonos weet niet hoe ver het nummer is';
+  }
+  if (ok) {
+    const off = videoOffset();
+    $('#video-sync').title = 'Video naar de positie van Sonos zetten' + (off ? ` (verschoven ${off > 0 ? '+' : ''}${off} s)` : '');
+    $('#video-earlier').title = 'Video 2 seconden terugzetten';
+    $('#video-later').title = 'Video 2 seconden vooruitzetten';
+  }
+}
+// Clips hebben vaak een intro: de verschuiving die je met −2 s / +2 s instelt, onthouden we per nummer.
+const videoOffsets = JSON.parse(localStorage.getItem('sonos.videoOffsets') || '{}');
+const videoOffset = () => (videoKey && videoOffsets[videoKey]) || 0;
+const sonosPos = () => prog.pos + (prog.playing ? (Date.now() - prog.at) / 1000 : 0);
+function nudgeVideo(d) {
+  if (!videoKey) return;
+  videoOffsets[videoKey] = videoOffset() + d;
+  if (!videoOffsets[videoKey]) delete videoOffsets[videoKey];
+  const keys = Object.keys(videoOffsets);
+  if (keys.length > 300) delete videoOffsets[keys[0]];
+  localStorage.setItem('sonos.videoOffsets', JSON.stringify(videoOffsets));
+  seekVideo(sonosPos() + videoOffset());
+  updateVideoSync(currentGroup());
+}
 function seekVideo(sec) { if (videoOn && video && video.found) ytCmd('seekTo', [Math.max(0, sec), true]); }
 function syncVideoPlayback(g) {
   if (!videoOn || !video || !video.found || !g) return;
@@ -1121,10 +1175,11 @@ async function loadVideo(g) {
 function renderVideo(g) {
   const t = trackInfo(g) || {};
   const body = $('#video-body');
-  $('#video-sync').hidden = !(video && video.found);
+  $('#video-nudge').hidden = !(video && video.found);
+  updateVideoSync(g);
   $('#video-sound').parentElement.hidden = !(video && video.found);
   if (video && video.found) {
-    const start = g && g.track && g.track.duration ? Math.floor(prog.pos + (prog.playing ? (Date.now() - prog.at) / 1000 : 0)) : 0;
+    const start = g && g.track && g.track.duration ? Math.max(0, Math.floor(sonosPos() + videoOffset())) : 0;
     const q = new URLSearchParams({ autoplay: '1', mute: $('#video-sound').checked ? '0' : '1', start: String(start), playsinline: '1', rel: '0', modestbranding: '1', enablejsapi: '1', origin: location.origin });
     body.innerHTML = `<div class="video-frame"><iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(video.id)}?${q}" title="Videoclip ${esc(t.title || '')}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>
       <p class="video-note">De clip speelt zonder geluid mee met Sonos. Videoclips hebben vaak een eigen intro, dus helemaal gelijk loopt het niet altijd; gebruik dan "gelijkzetten".</p>`;
@@ -1172,9 +1227,11 @@ function setVideo(on) {
 }
 $('#video-btn').addEventListener('click', () => setVideo(!videoOn));
 $('#video-close').addEventListener('click', () => setVideo(false));
+$('#video-earlier').addEventListener('click', () => nudgeVideo(-2));
+$('#video-later').addEventListener('click', () => nudgeVideo(2));
 $('#video-sync').addEventListener('click', () => {
   const g = currentGroup();
-  if (g && g.track && g.track.duration) seekVideo(prog.pos + (prog.playing ? (Date.now() - prog.at) / 1000 : 0));
+  if (g && g.track && g.track.duration) seekVideo(sonosPos() + videoOffset());
   videoState = null;
   syncVideoPlayback(g);
 });
