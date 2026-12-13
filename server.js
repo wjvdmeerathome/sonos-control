@@ -625,6 +625,7 @@ async function groupAction(id, action, body) {
     }
     case 'favorite': return playFavorite(g, body.id, body.mode);
     case 'recent-play': return playRecent(g, body.id);
+    case 'spotify-play': return spotifyPlay(g, body);
     case 'browse-play': return playBrowsed(g, body.id, body.mode);
     case 'radio-play': return playRadio(g, body);
     case 'pc-audio': return playPcAudio(g);
@@ -962,12 +963,236 @@ const prefsFile = () => path.join(dataDir, 'prefs.json');
 function loadPrefs() { try { return JSON.parse(fs.readFileSync(prefsFile(), 'utf8')) || {}; } catch { return {}; } }
 function savePrefs(body) {
   const p = loadPrefs();
-  for (const k of ['ticketmasterKey', 'youtubeKey']) if (k in body) p[k] = String(body[k] || '').trim().slice(0, 100);
+  for (const k of ['ticketmasterKey', 'youtubeKey', 'spotifyClientId']) if (k in body) p[k] = String(body[k] || '').trim().slice(0, 100);
+  if ('spotifyClientId' in body) { saveSpotifyTok(null); broadcast('spotify', '{}'); }
   fs.mkdirSync(dataDir, { recursive: true });
   fs.writeFileSync(prefsFile(), JSON.stringify(p, null, 2));
   artistCache.clear();
   videoCache.clear();
-  return { ticketmaster: !!p.ticketmasterKey, youtube: !!p.youtubeKey };
+  return { ticketmaster: !!p.ticketmasterKey, youtube: !!p.youtubeKey, spotify: !!p.spotifyClientId };
+}
+
+// ---------------------------------------------------------------- Spotify
+// Koppeling via de Spotify Web API met een eigen Client ID (PKCE, geen geheim nodig).
+// Afspelen gaat niet via Spotify Connect maar via het Spotify-account dat al in Sonos zit:
+// we geven de speaker een x-sonos-spotify-adres, net als de Sonos-app doet.
+const spotifyFile = () => path.join(dataDir, 'spotify.json');
+const SPOTIFY_SCOPES = 'playlist-read-private playlist-read-collaborative user-library-read user-follow-read user-top-read';
+const spotifyPending = new Map(); // state -> { verifier, redirect, at }
+let spotifyTok = null;
+function spotifyClientId() { return (loadPrefs().spotifyClientId || '').trim(); }
+function loadSpotifyTok() {
+  if (spotifyTok) return spotifyTok;
+  try { spotifyTok = JSON.parse(fs.readFileSync(spotifyFile(), 'utf8')); } catch { spotifyTok = null; }
+  return spotifyTok;
+}
+function saveSpotifyTok(t) {
+  spotifyTok = t;
+  try {
+    if (t) { fs.mkdirSync(dataDir, { recursive: true }); fs.writeFileSync(spotifyFile(), JSON.stringify(t)); }
+    else fs.unlinkSync(spotifyFile());
+  } catch { }
+}
+const b64url = buf => buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+function spotifyLoginUrl(port) {
+  const id = spotifyClientId();
+  if (!id) throw Object.assign(new Error('Vul eerst je Spotify Client ID in'), { status: 400 });
+  const crypto = require('crypto');
+  const verifier = b64url(crypto.randomBytes(48));
+  const state = b64url(crypto.randomBytes(16));
+  const redirect = `http://127.0.0.1:${port}/api/spotify/callback`;
+  for (const [k, v] of spotifyPending) if (Date.now() - v.at > 600000) spotifyPending.delete(k);
+  spotifyPending.set(state, { verifier, redirect, at: Date.now() });
+  const q = new URLSearchParams({
+    client_id: id, response_type: 'code', redirect_uri: redirect, scope: SPOTIFY_SCOPES, state,
+    code_challenge_method: 'S256', code_challenge: b64url(crypto.createHash('sha256').update(verifier).digest()),
+  });
+  return 'https://accounts.spotify.com/authorize?' + q;
+}
+async function spotifyToken(params) {
+  const r = await fetch('https://accounts.spotify.com/api/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: spotifyClientId(), ...params }), signal: AbortSignal.timeout(10000),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(`Spotify: ${j.error_description || j.error || r.status}`), { status: 400 });
+  return j;
+}
+async function spotifyCallback(q) {
+  const p = spotifyPending.get(q.get('state'));
+  if (!p) throw new Error('Deze inlogpoging is verlopen. Probeer het opnieuw vanuit de app.');
+  spotifyPending.delete(q.get('state'));
+  if (q.get('error')) throw new Error(q.get('error') === 'access_denied' ? 'Je hebt geen toestemming gegeven.' : 'Spotify: ' + q.get('error'));
+  const j = await spotifyToken({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: p.redirect, code_verifier: p.verifier });
+  saveSpotifyTok({ access: j.access_token, refresh: j.refresh_token, expires: Date.now() + (j.expires_in - 60) * 1000 });
+  const me = await spotifyApi('/me').catch(() => null);
+  if (me) saveSpotifyTok({ ...spotifyTok, user: me.display_name || me.id });
+  broadcast('spotify', '{}');
+}
+async function spotifyAccess() {
+  const t = loadSpotifyTok();
+  if (!t || !spotifyClientId()) throw Object.assign(new Error('Spotify is niet gekoppeld'), { status: 401 });
+  if (Date.now() < t.expires) return t.access;
+  const j = await spotifyToken({ grant_type: 'refresh_token', refresh_token: t.refresh }).catch(e => {
+    if (/invalid_grant|revoked/i.test(e.message)) { saveSpotifyTok(null); broadcast('spotify', '{}'); }
+    throw e;
+  });
+  saveSpotifyTok({ ...t, access: j.access_token, refresh: j.refresh_token || t.refresh, expires: Date.now() + (j.expires_in - 60) * 1000 });
+  return spotifyTok.access;
+}
+async function spotifyApi(p, tries = 2) {
+  const r = await fetch('https://api.spotify.com/v1' + p, { headers: { Authorization: 'Bearer ' + await spotifyAccess() }, signal: AbortSignal.timeout(10000) });
+  if (r.status === 429 && tries > 1) { await new Promise(res => setTimeout(res, Math.min(5, +r.headers.get('retry-after') || 1) * 1000)); return spotifyApi(p, tries - 1); }
+  if (r.status === 401 && tries > 1) { spotifyTok.expires = 0; return spotifyApi(p, tries - 1); }
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 403) throw Object.assign(new Error('Spotify weigert toegang. Staat je account bij "User Management" van je Spotify-app, en heeft de eigenaar Premium?'), { status: 403 });
+  if (!r.ok) throw Object.assign(new Error('Spotify: ' + ((j.error && j.error.message) || r.status)), { status: 502 });
+  return j;
+}
+const spImg = imgs => (imgs && imgs.length ? (imgs.find(i => i.width && i.width <= 320) || imgs[0]).url : null);
+const spTrack = t => t && t.id ? { kind: 'track', id: t.id, title: t.name, artist: (t.artists || []).map(a => a.name).join(', '), album: t.album ? t.album.name : '', art: t.album ? spImg(t.album.images) : null, duration: Math.round((t.duration_ms || 0) / 1000) } : null;
+async function spotifyStatus() {
+  const t = loadSpotifyTok();
+  const acc = await sonosSpotifyAccount().catch(() => null);
+  return { configured: !!spotifyClientId(), connected: !!(t && spotifyClientId()), user: t && t.user || '', sonos: !!acc };
+}
+async function spotifyLibrary(type) {
+  if (type === 'playlists') {
+    const j = await spotifyApi('/me/playlists?limit=50');
+    return j.items.filter(Boolean).map(p => ({ kind: 'playlist', id: p.id, title: p.name, sub: p.owner && p.owner.display_name ? `van ${p.owner.display_name}` : '', art: spImg(p.images) }));
+  }
+  if (type === 'liked') {
+    const j = await spotifyApi('/me/tracks?limit=50');
+    return j.items.map(x => spTrack(x.track)).filter(Boolean);
+  }
+  if (type === 'albums') {
+    const j = await spotifyApi('/me/albums?limit=50');
+    return j.items.map(x => x.album).filter(Boolean).map(a => ({ kind: 'album', id: a.id, title: a.name, sub: (a.artists || []).map(x => x.name).join(', '), art: spImg(a.images) }));
+  }
+  if (type === 'artists') {
+    const j = await spotifyApi('/me/following?type=artist&limit=50');
+    return j.artists.items.map(a => ({ kind: 'artist', id: a.id, title: a.name, sub: '', art: spImg(a.images) }));
+  }
+  if (type === 'top-tracks') {
+    const j = await spotifyApi('/me/top/tracks?limit=50&time_range=short_term');
+    return j.items.map(spTrack).filter(Boolean);
+  }
+  if (type === 'top-artists') {
+    const j = await spotifyApi('/me/top/artists?limit=50&time_range=short_term');
+    return j.items.map(a => ({ kind: 'artist', id: a.id, title: a.name, sub: '', art: spImg(a.images) }));
+  }
+  throw Object.assign(new Error('Onbekend overzicht'), { status: 400 });
+}
+// zoek het nummer bij artiest + titel (Spotify geeft hooguit 10 resultaten)
+async function spotifyFindTrack(artist, title) {
+  const first = String(artist || '').split(/\s+(?:ft\.?|feat\.?|featuring|x|vs\.?|&|met)\s+|,/i)[0].trim();
+  const t = String(title || '').replace(/\s*[([].*?[)\]]\s*/g, ' ').replace(/\s+-\s+.*$/, '').trim();
+  const run = async q => (await spotifyApi(`/search?type=track&limit=10&q=${encodeURIComponent(q)}`)).tracks.items;
+  let items = await run(`track:${t} artist:${first}`);
+  if (!items.length) items = await run(`${t} ${first}`);
+  const nt = norm(t), na = norm(first);
+  const hit = items.find(x => norm(x.name).startsWith(nt) && x.artists.some(a => norm(a.name).includes(na) || na.includes(norm(a.name))))
+    || items.find(x => x.artists.some(a => norm(a.name) === na));
+  return hit ? spTrack(hit) : null;
+}
+async function spotifyArtistTracks(name, id) {
+  const q = id ? null : name;
+  let artistId = id;
+  if (!artistId) {
+    const j = await spotifyApi(`/search?type=artist&limit=5&q=${encodeURIComponent(q)}`);
+    const a = j.artists.items.find(x => norm(x.name) === norm(name)) || j.artists.items[0];
+    if (!a) return { id: null, tracks: [] };
+    artistId = a.id; name = a.name;
+  } else if (!name) {
+    name = (await spotifyApi('/artists/' + id)).name;
+  }
+  // "populairste nummers" is uit de API gehaald; zoeken op de artiest komt het dichtst in de buurt
+  const j = await spotifyApi(`/search?type=track&limit=10&q=${encodeURIComponent('artist:"' + name + '"')}`);
+  const tracks = j.tracks.items.filter(t => t.artists.some(a => a.id === artistId)).map(spTrack).filter(Boolean);
+  return { id: artistId, name, tracks };
+}
+// Het Spotify-account in Sonos halen we uit een Spotify-favoriet of -nummer in de wachtrij
+let spotifyAcc = null;
+async function sonosSpotifyAccount() {
+  if (spotifyAcc && Date.now() - spotifyAcc.at < 600000) return spotifyAcc;
+  const from = (uri, meta) => {
+    const m = /^(?:x-sonos-spotify:|x-rincon-cpcontainer:[0-9a-f]+spotify).*?[?&]sid=(\d+).*?[&]sn=(\d+)/i.exec(uri || '');
+    const d = /<desc[^>]*>(SA_RINCON\d+_[^<]*)<\/desc>/.exec(meta || '');
+    return m && d ? { sid: m[1], sn: m[2], desc: d[1], at: Date.now() } : null;
+  };
+  if (!favCache.length) await loadFavorites().catch(() => { });
+  for (const f of favCache) { const a = from(f.uri, f.meta); if (a) return (spotifyAcc = a); }
+  const t = await refreshTopology();
+  for (const g of t.groups) {
+    try {
+      const r = await soap(g.coordinator.ip, 'ContentDirectory', 'Browse', { ObjectID: 'Q:0', BrowseFlag: 'BrowseDirectChildren', Filter: '*', StartingIndex: 0, RequestedCount: 100, SortCriteria: '' });
+      const didl = decode(tag(r, 'Result')) || '';
+      for (const it of didl.matchAll(/<item\s[^>]*>([\s\S]*?)<\/item>/g)) {
+        const a = from(decode(tag(it[1], 'res')) || '', it[1]);
+        if (a) return (spotifyAcc = a);
+      }
+    } catch { }
+  }
+  return null;
+}
+const xmlEsc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+function sonosSpotifyItem(acc, kind, id, title) {
+  const enc = encodeURIComponent(`spotify:${kind}:${id}`);
+  const shapes = {
+    track: { uri: `x-sonos-spotify:${enc}?sid=${acc.sid}&flags=8232&sn=${acc.sn}`, item: `10032028${enc}`, cls: 'object.item.audioItem.musicTrack' },
+    playlist: { uri: `x-rincon-cpcontainer:1006206c${enc}?sid=${acc.sid}&flags=8300&sn=${acc.sn}`, item: `1006206c${enc}`, cls: 'object.container.playlistContainer' },
+    album: { uri: `x-rincon-cpcontainer:1004206c${enc}?sid=${acc.sid}&flags=8300&sn=${acc.sn}`, item: `1004206c${enc}`, cls: 'object.container.album.musicAlbum' },
+  };
+  const s = shapes[kind];
+  if (!s) throw Object.assign(new Error('Kan dit niet afspelen'), { status: 400 });
+  const meta = `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="${s.item}" parentID="${s.item}" restricted="true"><dc:title>${xmlEsc(title)}</dc:title><upnp:class>${s.cls}</upnp:class><desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">${xmlEsc(acc.desc)}</desc></item></DIDL-Lite>`;
+  return { uri: s.uri, meta };
+}
+// mode: 'now' (direct, wachtrij blijft), 'replace', 'next', 'add'
+async function spotifyPlay(g, body) {
+  const acc = await sonosSpotifyAccount();
+  if (!acc) throw Object.assign(new Error('Sonos kent je Spotify-account nog niet. Zet één Spotify-nummer of -playlist in je Sonos-favorieten (in de Sonos-app) en probeer het opnieuw.'), { status: 400 });
+  const mode = ['now', 'replace', 'next', 'add'].includes(body.mode) ? body.mode : 'replace';
+  let items = [];
+  if (body.kind === 'track' && body.id) items = [{ kind: 'track', id: body.id, title: body.title }];
+  else if ((body.kind === 'playlist' || body.kind === 'album') && body.id) items = [{ kind: body.kind, id: body.id, title: body.title }];
+  else if (body.kind === 'tracks' && Array.isArray(body.tracks)) items = body.tracks.slice(0, 50).filter(t => t && t.id).map(t => ({ kind: 'track', id: String(t.id), title: t.title }));
+  else if (body.kind === 'liked') items = (await spotifyLibrary('liked')).map(t => ({ kind: 'track', id: t.id, title: t.title }));
+  else if (body.kind === 'artist') items = (await spotifyArtistTracks(body.title, body.id)).tracks.map(t => ({ kind: 'track', id: t.id, title: t.title }));
+  else if (body.kind === 'find') {
+    const t = await spotifyFindTrack(body.artist, body.title);
+    if (!t) throw Object.assign(new Error('Niet gevonden op Spotify'), { status: 404 });
+    items = [{ kind: 'track', id: t.id, title: t.title }];
+  }
+  if (!items.length) throw Object.assign(new Error('Niets om af te spelen'), { status: 400 });
+  const ip = g.coordinator.ip;
+  const I = { InstanceID: 0 };
+  const first = sonosSpotifyItem(acc, items[0].kind, items[0].id, items[0].title);
+  if (mode === 'replace') {
+    await playUri(g, first.uri, first.meta, 'replace');
+  } else if (mode === 'now') {
+    const [mi, pi] = await Promise.all([soap(ip, 'AVTransport', 'GetMediaInfo', I), soap(ip, 'AVTransport', 'GetPositionInfo', I)]);
+    if (!(decode(tag(mi, 'CurrentURI')) || '').startsWith('x-rincon-queue:')) await playUri(g, first.uri, first.meta, 'replace');
+    else {
+      const at = (+tag(pi, 'Track') || 0) + 1;
+      const res = await soap(ip, 'AVTransport', 'AddURIToQueue', { ...I, EnqueuedURI: first.uri, EnqueuedURIMetaData: first.meta, DesiredFirstTrackNumberEnqueued: at, EnqueueAsNext: 1 }, SLOW);
+      await soap(ip, 'AVTransport', 'Seek', { ...I, Unit: 'TRACK_NR', Target: +tag(res, 'FirstTrackNumberEnqueued') || at });
+      await soap(ip, 'AVTransport', 'Play', { ...I, Speed: 1 }, SLOW);
+    }
+  } else {
+    await playUri(g, first.uri, first.meta, mode);
+  }
+  // de rest erachter (bij 'next' in volgorde direct na het eerste nummer)
+  let pos = 0;
+  if (items.length > 1 && mode !== 'add') {
+    const pi = await soap(ip, 'AVTransport', 'GetPositionInfo', I);
+    pos = mode === 'next' || mode === 'now' ? (+tag(pi, 'Track') || 0) + (mode === 'next' ? 2 : 1) : 0;
+  }
+  for (const it of items.slice(1)) {
+    const x = sonosSpotifyItem(acc, it.kind, it.id, it.title);
+    await soap(ip, 'AVTransport', 'AddURIToQueue', { ...I, EnqueuedURI: x.uri, EnqueuedURIMetaData: x.meta, DesiredFirstTrackNumberEnqueued: pos ? pos++ : 0, EnqueueAsNext: 0 }, SLOW);
+  }
+  return { ok: true, count: items.length };
 }
 
 // MusicBrainz wil hooguit één verzoek per seconde
@@ -1824,6 +2049,23 @@ async function handleApi(req, res, url) {
     if (req.method === 'GET' && parts[0] === 'artist') {
       return send(res, 200, await artistInfo(url.searchParams.get('name')));
     }
+    if (parts[0] === 'spotify') {
+      if (req.method === 'GET' && parts[1] === 'status') return send(res, 200, await spotifyStatus());
+      if (req.method === 'GET' && parts[1] === 'login') {
+        res.writeHead(302, { Location: spotifyLoginUrl(req.socket.localPort), 'Cache-Control': 'no-store' });
+        return res.end();
+      }
+      if (req.method === 'GET' && parts[1] === 'callback') {
+        let msg = 'Spotify is gekoppeld. Je kunt dit venster sluiten en teruggaan naar Sonos Control.', ok = true;
+        try { await spotifyCallback(url.searchParams); } catch (e) { msg = e.message; ok = false; }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        return res.end(`<!doctype html><meta charset="utf-8"><title>Sonos Control</title><body style="font:16px system-ui;background:#111;color:#eee;display:grid;place-items:center;height:90vh;margin:0"><div style="max-width:420px;text-align:center"><h2 style="color:${ok ? '#1ed760' : '#ff8a80'}">${ok ? 'Gelukt' : 'Koppelen mislukt'}</h2><p>${xmlEsc(msg)}</p></div>`);
+      }
+      if (req.method === 'POST' && parts[1] === 'logout') { saveSpotifyTok(null); broadcast('spotify', '{}'); return send(res, 200, { ok: true }); }
+      if (req.method === 'GET' && parts[1] === 'library') return send(res, 200, await spotifyLibrary(url.searchParams.get('type')));
+      if (req.method === 'GET' && parts[1] === 'find') return send(res, 200, await spotifyFindTrack(url.searchParams.get('artist'), url.searchParams.get('title')) || {});
+      if (req.method === 'GET' && parts[1] === 'artist') return send(res, 200, await spotifyArtistTracks(url.searchParams.get('name'), url.searchParams.get('id')));
+    }
     if (req.method === 'GET' && parts[0] === 'recent') {
       return send(res, 200, recentList());
     }
@@ -1841,7 +2083,7 @@ async function handleApi(req, res, url) {
     }
     if (req.method === 'GET' && parts[0] === 'prefs') {
       const pr = loadPrefs();
-      return send(res, 200, { ticketmaster: !!pr.ticketmasterKey, youtube: !!pr.youtubeKey });
+      return send(res, 200, { ticketmaster: !!pr.ticketmasterKey, youtube: !!pr.youtubeKey, spotify: !!pr.spotifyClientId, spotifyClientId: pr.spotifyClientId || '' });
     }
     if (req.method === 'POST' && parts[0] === 'prefs') {
       return send(res, 200, savePrefs(await readBody(req)));

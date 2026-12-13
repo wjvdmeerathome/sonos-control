@@ -62,6 +62,7 @@ function connect() {
   es.addEventListener('queue', e => { const d = JSON.parse(e.data); if (!d.group || d.group === selected) loadQueue(); });
   es.addEventListener('alarms', () => loadAlarms());
   es.addEventListener('favorites', () => loadFavorites());
+  es.addEventListener('spotify', () => loadSpotifyStatus());
   es.addEventListener('scenes', () => loadScenes());
   es.addEventListener('browse', () => { if ($('#browse-dlg').open) browseOpen(browseStack[browseStack.length - 1], true); });
   es.onopen = () => { sseOk = true; };
@@ -886,7 +887,7 @@ function renderRadio(g) {
   if (sig !== radioHistSig) {
     radioHistSig = sig;
     hist.innerHTML = items.length ? `<div class="rh-title">Eerder gedraaid op ${esc(r.station)}</div><div class="rh-list">${items.map(x => `
-      <button class="rh-item" type="button" data-artist="${esc(x.artist)}" title="Meer over ${esc(x.artist)}">
+      <button class="rh-item" type="button" data-artist="${esc(x.artist)}" data-title="${esc(x.title)}" title="Opties">
         <span class="rh-art">${x.art ? `<img src="${esc(x.art)}" alt="" loading="lazy">` : ICON.radio || ''}</span>
         <span class="rh-text"><span class="rh-t">${esc(x.title)}</span><span class="rh-a">${esc(x.artist)}</span></span>
         <span class="rh-time">${new Date(x.at).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })}</span>
@@ -895,7 +896,7 @@ function renderRadio(g) {
 }
 $('#radio-history').addEventListener('click', e => {
   const b = e.target.closest('.rh-item');
-  if (b && b.dataset.artist) openArtist(b.dataset.artist);
+  if (b && b.dataset.artist) songMenu(b, { artist: b.dataset.artist, title: b.dataset.title || '' });
 });
 for (const id of ['#art-station', '#art']) {
   $(id).addEventListener('click', () => {
@@ -1091,7 +1092,7 @@ document.querySelectorAll('[data-local-bool]').forEach(el => {
 // ------------------------------------------------------------------ Startscherm indelen
 // Elke kaart kan in- en uitgeklapt worden; in de indeelmodus kun je kaarten verplaatsen en aan/uit zetten.
 // Opgeslagen in localStorage 'sonos.home' = { order: [...], hidden: [...], collapsed: [...] }.
-const HOME_DEFAULT = ['quick-card', 'video-card', 'stats-card', 'lyrics-card', 'members-card', 'grouping-card', 'queue-card', 'allrooms-card', 'recent-card', 'favs-card', 'listen-card', 'scenes-card', 'eq-card', 'alarms-card'];
+const HOME_DEFAULT = ['quick-card', 'video-card', 'stats-card', 'lyrics-card', 'members-card', 'grouping-card', 'queue-card', 'allrooms-card', 'recent-card', 'favs-card', 'spotify-card', 'listen-card', 'scenes-card', 'eq-card', 'alarms-card'];
 // deze verschijnen alleen als je ze zelf opent; ze kunnen wel verplaatst, maar niet uitgezet worden
 const HOME_ON_DEMAND = { 'video-card': 'verschijnt als je Videoclip aanzet', 'stats-card': 'verschijnt als je op de feiten onder de titel klikt', 'lyrics-card': 'verschijnt als je de songtekst onder de speler zet' };
 let home = (() => { try { return JSON.parse(localStorage.getItem('sonos.home')) || {}; } catch { return {}; } })();
@@ -1310,9 +1311,17 @@ function renderRecent() {
       <span class="rc-title">${esc(r.title)}</span>
       <span class="rc-sub">${esc(r.kind === 'radio' ? 'Radio' : r.artist)}</span>
       <span class="rc-when">${esc(ago(r.t))} · ${esc(r.room)}</span>
+      ${r.kind === 'track' ? `<span class="rc-more" role="button" tabindex="0" data-recent-more="${esc(r.id)}" aria-label="Meer opties voor ${esc(r.title)}">${ICON.more}</span>` : ''}
     </button>`).join('');
 }
 $('#recent').addEventListener('click', e => {
+  const m = e.target.closest('[data-recent-more]');
+  if (m) {
+    e.stopPropagation();
+    const r = (recent || []).find(x => x.id === m.dataset.recentMore);
+    if (r) songMenu(m, { artist: r.artist, title: r.title });
+    return;
+  }
   const b = e.target.closest('[data-recent]');
   if (!b || !selected) return;
   b.classList.add('loading');
@@ -1341,7 +1350,7 @@ function renderListening() {
   if (!L.total) { el.innerHTML = '<p class="muted">Nog geen gegevens voor deze periode. De app houdt bij wat er speelt zolang hij openstaat, alleen op deze computer.</p>'; return; }
   const bars = (list, label) => {
     const max = Math.max(...list.map(x => x.count));
-    return list.map((x, i) => `<li><span class="ls-rank">${i + 1}</span><span class="ls-name">${label(x)}</span>
+    return list.map((x, i) => `<li><span class="ls-rank">${i + 1}</span><button type="button" class="ls-name" data-ls="${i}" title="Opties">${label(x)}</button>
       <span class="ls-bar"><i style="width:${Math.max(6, (x.count / max) * 100)}%"></i></span><span class="ls-n">${x.count}×</span></li>`).join('');
   };
   const peak = L.hours.indexOf(Math.max(...L.hours));
@@ -1350,14 +1359,23 @@ function renderListening() {
   const days = `<div class="ls-days">${L.perDay.map(d => `<div class="ls-day" title="${esc(new Date(d.day + 'T12:00').toLocaleDateString('nl-NL', { weekday: 'long', day: 'numeric', month: 'long' }))}: ${d.count}">
       <i style="height:${(d.count / dmax) * 100}%"></i><span>${esc(L.perDay.length > 7 ? new Date(d.day + 'T12:00').getDate() : dayName(d.day))}</span></div>`).join('')}</div>`;
   el.innerHTML = `<div class="ls-grid">
-      <div class="ls-col"><div class="st-label">Artiesten</div><ol class="ls-list">${bars(L.artists, x => esc(x.name))}</ol></div>
-      <div class="ls-col"><div class="st-label">Nummers</div><ol class="ls-list">${bars(L.tracks, x => `${esc(x.title)} <small>${esc(x.artist)}</small>`)}</ol></div>
+      <div class="ls-col" data-col="artists"><div class="st-label">Artiesten</div><ol class="ls-list">${bars(L.artists, x => esc(x.name))}</ol></div>
+      <div class="ls-col" data-col="tracks"><div class="st-label">Nummers</div><ol class="ls-list">${bars(L.tracks, x => `${esc(x.title)} <small>${esc(x.artist)}</small>`)}</ol></div>
       <div class="ls-col"><div class="st-label">Per dag</div>${days}
         <p class="ls-facts">${L.radio ? `${Math.round((L.radio / L.total) * 100)}% via de radio${L.stations[0] ? `, vooral ${esc(L.stations[0].name)}` : ''}<br>` : ''}
         Meestal rond ${peak}:00 uur${L.rooms.length > 1 ? `<br>Vaakst in ${esc(L.rooms[0].name)}` : ''}</p></div>
     </div>
     <p class="lyrics-credit">Bijgehouden door deze app zolang hij draait${L.since ? `, sinds ${esc(new Date(L.since).toLocaleDateString('nl-NL', { day: 'numeric', month: 'long' }))}` : ''}. Alleen op deze computer bewaard, maximaal 90 dagen.</p>`;
 }
+$('#listen').addEventListener('click', e => {
+  const b = e.target.closest('[data-ls]');
+  if (!b || !listening) return;
+  const col = b.closest('.ls-col').dataset.col;
+  const x = (col === 'tracks' ? listening.tracks : listening.artists)[+b.dataset.ls];
+  if (!x) return;
+  if (col === 'tracks') songMenu(b, { artist: x.artist, title: x.title });
+  else artistMenu(b, x.name);
+});
 $('#listen-days').addEventListener('change', e => { listenDays = +e.target.value; localStorage.setItem('sonos.listenDays', listenDays); listening = null; renderListening(); loadListening(true); });
 $('#listen-clear').addEventListener('click', async () => {
   if (!confirm('Je luistergeschiedenis wissen? Recent gespeeld en de statistieken beginnen dan opnieuw.')) return;
@@ -1824,13 +1842,20 @@ function renderArtist(a) {
       <div class="ar-src">Bron: <a href="${esc(a.bio.url)}" target="_blank" rel="noopener">Wikipedia${a.bio.lang === 'en' ? ' (Engels)' : ''}</a> · lees verder</div></div>` : ''}
     <div class="ar-sec"><h3>Concerten en tour</h3>${concerts}${searchLinks}${keyBox}</div>
     ${a.members.length ? `<div class="ar-sec"><h3>Leden</h3><div class="ar-members">${a.members.sort((x, y) => x.past - y.past).map(m => `<span class="${m.past ? 'past' : ''}" title="${m.past ? 'Voormalig lid' : 'Lid'}${m.from ? ' · ' + yr(m.from) + '–' + yr(m.to) : ''}">${esc(m.name)}</span>`).join('')}</div></div>` : ''}
-    ${a.top.length ? `<div class="ar-sec"><h3>Populaire nummers</h3><div class="ar-top">${a.top.map(t => `<div class="li"><div class="li-art">${t.art ? `<img src="${esc(t.art)}" alt="" loading="lazy">` : ICON.note}</div><div class="li-text"><div class="li-title">${esc(t.title)}</div><div class="li-sub">${esc(t.album || '')}</div></div></div>`).join('')}</div></div>` : ''}
+    ${a.top.length ? `<div class="ar-sec"><h3>Populaire nummers</h3><div class="ar-top">${a.top.map((t, i) => `<div class="li clickable" role="button" tabindex="0" data-top="${i}" title="Opties"><div class="li-art">${t.art ? `<img src="${esc(t.art)}" alt="" loading="lazy">` : ICON.note}</div><div class="li-text"><div class="li-title">${esc(t.title)}</div><div class="li-sub">${esc(t.album || '')}</div></div></div>`).join('')}</div></div>` : ''}
     ${a.related.length ? `<div class="ar-sec"><h3>Vergelijkbare artiesten</h3><div class="ar-related">${a.related.map(r => `<button type="button" data-artist="${esc(r.name)}">${r.picture ? `<img src="${esc(r.picture)}" alt="" loading="lazy">` : ''}${esc(r.name)}</button>`).join('')}</div></div>` : ''}
     ${a.links.length ? `<div class="ar-sec"><h3>Links</h3><div class="ar-links">${a.links.map(l => `<a class="btn-secondary small" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`).join('')}</div></div>` : ''}
     <p class="ar-credit">Gegevens: <a href="https://musicbrainz.org${a.mbid ? '/artist/' + esc(a.mbid) : ''}" target="_blank" rel="noopener">MusicBrainz</a>, Wikipedia, Deezer${gig.configured ? ', Ticketmaster' : ''}.</p>`;
   $('#artist-dlg').scrollTop = 0;
+  artistShown = a;
+  const links = $('#artist-body .ar-links');
+  if (links) links.insertAdjacentHTML('afterbegin', `<button type="button" class="btn-secondary small" data-spotify-artist>${spotifyApp ? 'Openen in Spotify' : 'Spotify (web)'}</button>`);
 }
+let artistShown = null;
 $('#artist-body').addEventListener('click', async e => {
+  const top = e.target.closest('[data-top]');
+  if (top && artistShown) { const t = artistShown.top[+top.dataset.top]; if (t) songMenu(top, { artist: artistShown.name, title: t.title, spotifyId: t.spotifyId }); return; }
+  if (e.target.closest('[data-spotify-artist]') && artistShown) return openInSpotify('artist', artistShown.name, artistShown.spotifyId);
   const rel = e.target.closest('[data-artist]');
   if (rel) return openArtist(rel.dataset.artist);
   if (e.target.closest('#tm-key-save')) {
@@ -1847,6 +1872,164 @@ const artistOfCurrent = () => { const t = trackInfo(currentGroup()); return t &&
 $('#artist').addEventListener('click', () => { if ($('#artist').classList.contains('artist-link')) openArtist(artistOfCurrent()); });
 $('#artist').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && $('#artist').classList.contains('artist-link')) { e.preventDefault(); openArtist(artistOfCurrent()); } });
 $('#lf-artist').addEventListener('click', () => openArtist(artistOfCurrent()));
+
+// ------------------------------------------------------------------ Nummers en artiesten: menu met Spotify
+// Zonder koppeling: openen in de Spotify-app (of de webspeler) via zoeken. Met een Spotify-koppeling
+// komen er afspeelopties bij (spotifyActions, verderop).
+let spotifyApp = null; // null = onbekend; in de Windows-app nagevraagd
+if (window.sonosApp && window.sonosApp.hasSpotify) window.sonosApp.hasSpotify().then(v => { spotifyApp = v; }).catch(() => { });
+function openInSpotify(kind, q, id) {
+  // id (van de koppeling) gaat direct naar het nummer/de artiest, anders zoeken
+  const uri = id ? `spotify:${kind}:${id}` : `spotify:search:${encodeURIComponent(q)}`;
+  const web = id ? `https://open.spotify.com/${kind}/${id}` : `https://open.spotify.com/search/${encodeURIComponent(q)}`;
+  if (spotifyApp && window.sonosApp.openSpotify) return window.sonosApp.openSpotify(uri);
+  window.open(web, '_blank', 'noopener');
+}
+const firstArtistName = a => (a || '').split(/\s+(?:ft\.?|feat\.?|featuring|x|vs\.?|&|met)\s+|,/i)[0].trim();
+function songMenu(anchor, s) {
+  const artist = firstArtistName(s.artist);
+  openMenu(anchor, [
+    ...spotifyActions('track', s),
+    { label: spotifyApp ? 'Openen in Spotify' : 'Openen in Spotify (web)', run: () => openInSpotify('track', `${s.title} ${artist}`.trim(), s.spotifyId) },
+    ...(artist ? ['-', { label: `Over ${artist}`, run: () => openArtist(artist) }] : []),
+  ]);
+}
+function artistMenu(anchor, name, spotifyId) {
+  openMenu(anchor, [
+    ...spotifyActions('artist', { artist: name, spotifyId }),
+    { label: spotifyApp ? 'Openen in Spotify' : 'Openen in Spotify (web)', run: () => openInSpotify('artist', name, spotifyId) },
+    '-',
+    { label: `Over ${name}`, run: () => openArtist(name) },
+  ]);
+}
+// afspeelopties zodra Spotify gekoppeld is (en Sonos het Spotify-account kent)
+const spReady = () => sp.status && sp.status.connected && sp.status.sonos;
+function spPlay(body, mode, done) {
+  if (!selected) return;
+  return api(`group/${enc(selected)}/spotify-play`, { ...body, mode })
+    .then(r => { toast(done || (mode === 'next' ? 'Wordt hierna afgespeeld' : mode === 'add' ? 'Achteraan de wachtrij gezet' : r.count > 1 ? `${r.count} nummers afspelen` : 'Afspelen')); })
+    .catch(err => toast(err.message))
+    .finally(() => { loadQueue(); if (!sseOk) poll(); });
+}
+function spotifyActions(kind, s) {
+  if (!spReady()) return [];
+  if (kind === 'track') {
+    const body = s.spotifyId ? { kind: 'track', id: s.spotifyId, title: s.title } : { kind: 'find', artist: s.artist, title: s.title };
+    return [
+      { label: 'Afspelen op Sonos', run: () => spPlay(body, 'now') },
+      { label: 'Als volgende afspelen', run: () => spPlay(body, 'next') },
+      { label: 'Achteraan de wachtrij', run: () => spPlay(body, 'add') },
+      '-',
+    ];
+  }
+  if (kind === 'artist') return [{ label: 'Nummers van deze artiest afspelen', run: () => spPlay({ kind: 'artist', id: s.spotifyId, title: s.artist }, 'replace') }, '-'];
+  return [];
+}
+
+// ------------------------------------------------------------------ Spotify-kaart en instellingen
+const sp = { status: null, tab: localStorage.getItem('sonos.spTab') || 'playlists', lists: {}, loading: null };
+const SP_TABS = [['playlists', 'Playlists'], ['liked', 'Liked Songs'], ['albums', 'Albums'], ['artists', 'Artiesten'], ['top-tracks', 'Jouw top']];
+async function loadSpotifyStatus() {
+  try { sp.status = await api('spotify/status'); } catch { sp.status = { configured: false, connected: false }; }
+  sp.lists = {};
+  renderSpotifySettings();
+  renderSpotify();
+}
+function renderSpotifySettings() {
+  const s = sp.status || {};
+  $('#sp-connect').hidden = !s.configured || s.connected;
+  $('#sp-disconnect').hidden = !s.connected;
+  $('#sp-set-status').textContent = s.connected ? `Gekoppeld${s.user ? ' als ' + s.user : ''}${s.sonos ? '' : ' · Sonos kent je Spotify-account nog niet (zet één Spotify-nummer in je Sonos-favorieten)'}`
+    : s.configured ? 'Client ID ingevuld. Klik op Koppelen en log in bij Spotify.' : 'Je playlists, Liked Songs en artiesten in de app, en elk nummer afspelen op Sonos';
+  // vast adres: Spotify accepteert bij deze inlogmethode elke poort op 127.0.0.1 met hetzelfde pad
+  $('#sp-redirect').value = 'http://127.0.0.1:8421/api/spotify/callback';
+}
+function renderSpotify() {
+  const el = $('#spotify');
+  const s = sp.status;
+  $('.sp-logo').innerHTML = ICON.spotify;
+  $('#sp-user').textContent = s && s.connected && s.user ? s.user : '';
+  $('#sp-tabs').innerHTML = s && s.connected ? SP_TABS.map(([k, l]) => `<button type="button" class="sp-tab ${sp.tab === k ? 'on' : ''}" data-sp-tab="${k}">${l}</button>`).join('') : '';
+  if (!s) { el.innerHTML = '<p class="muted">Laden…</p>'; return; }
+  if (!s.connected) {
+    el.innerHTML = `<p class="muted">Koppel je Spotify-account om je playlists, Liked Songs en artiesten hier te zien en elk nummer direct op Sonos af te spelen.</p>
+      <div class="ar-links" style="margin-top:10px"><button type="button" class="btn-secondary small" id="sp-open-settings">${s.configured ? 'Koppelen' : 'Instellen'}</button></div>`;
+    return;
+  }
+  const list = sp.lists[sp.tab];
+  if (!s.sonos) el.innerHTML = '<p class="lyrics-note">Sonos kent je Spotify-account nog niet. Zet in de Sonos-app één Spotify-nummer of -playlist in je favorieten; daarna kun je hier afspelen.</p>';
+  else el.innerHTML = '';
+  if (!list) { el.insertAdjacentHTML('beforeend', '<p class="muted">Laden…</p>'); loadSpotifyList(sp.tab); return; }
+  if (list.error) { el.insertAdjacentHTML('beforeend', `<p class="muted">${esc(list.error)}</p>`); return; }
+  if (!list.length) { el.insertAdjacentHTML('beforeend', '<p class="muted">Hier staat nog niets.</p>'); return; }
+  const tracks = list[0].kind === 'track';
+  const playAll = tracks && s.sonos ? `<div class="sp-bar"><button type="button" class="btn-primary small" data-sp-all>${ICON.play} Alles afspelen</button><span class="muted">${list.length} nummers</span></div>` : '';
+  el.insertAdjacentHTML('beforeend', playAll + (tracks
+    ? `<div class="sp-tracks">${list.map((t, i) => `<div class="li clickable" role="button" tabindex="0" data-sp="${i}" title="Opties"><div class="li-art">${t.art ? `<img src="${esc(t.art)}" alt="" loading="lazy">` : ICON.note}</div><div class="li-text"><div class="li-title">${esc(t.title)}</div><div class="li-sub">${esc(t.artist)}${t.album ? ' · ' + esc(t.album) : ''}</div></div></div>`).join('')}</div>`
+    : `<div class="favs sp-grid">${list.map((x, i) => `<div class="fav ${x.kind === 'artist' ? 'round' : ''}" role="button" tabindex="0" data-sp="${i}" title="${x.kind === 'artist' ? 'Opties' : 'Afspelen: ' + esc(x.title)}">
+        <div class="fav-art">${x.art ? `<img src="${esc(x.art)}" alt="" loading="lazy">` : ICON.note}</div>
+        <div class="fav-title">${esc(x.title)}</div><div class="fav-desc">${esc(x.sub || '')}</div>
+        <button class="fav-more" type="button" data-sp-more="${i}" aria-label="Meer opties voor ${esc(x.title)}">${ICON.more}</button></div>`).join('')}</div>`));
+}
+async function loadSpotifyList(tab) {
+  if (sp.loading === tab) return;
+  sp.loading = tab;
+  try { sp.lists[tab] = await api(`spotify/library?type=${tab}`); } catch (e) { sp.lists[tab] = { error: e.message }; }
+  sp.loading = null;
+  if (sp.tab === tab) renderSpotify();
+}
+function spItemMenu(anchor, x) {
+  if (x.kind === 'track') return songMenu(anchor, { artist: x.artist, title: x.title, spotifyId: x.id });
+  if (x.kind === 'artist') return artistMenu(anchor, x.title, x.id);
+  const ready = spReady();
+  openMenu(anchor, [
+    ...(ready ? [
+      { label: 'Nu afspelen', run: () => spPlay(x, 'replace', `${x.title} afspelen`) },
+      { label: 'Als volgende afspelen', run: () => spPlay(x, 'next') },
+      { label: 'Achteraan de wachtrij', run: () => spPlay(x, 'add') }, '-'] : []),
+    { label: spotifyApp ? 'Openen in Spotify' : 'Openen in Spotify (web)', run: () => openInSpotify(x.kind, x.title, x.id) },
+  ]);
+}
+$('#sp-tabs').addEventListener('click', e => {
+  const b = e.target.closest('[data-sp-tab]');
+  if (!b) return;
+  sp.tab = b.dataset.spTab;
+  localStorage.setItem('sonos.spTab', sp.tab);
+  renderSpotify();
+});
+$('#spotify').addEventListener('click', e => {
+  if (e.target.closest('#sp-open-settings')) { $('#settings-btn').click(); $('#sp-setup').open = !(sp.status && sp.status.configured); $('#sp-settings').scrollIntoView({ block: 'center' }); return; }
+  const list = sp.lists[sp.tab];
+  if (!Array.isArray(list)) return;
+  if (e.target.closest('[data-sp-all]')) return spPlay(sp.tab === 'liked' ? { kind: 'liked' } : { kind: 'tracks', tracks: list.map(t => ({ id: t.id, title: t.title })) }, 'replace');
+  const more = e.target.closest('[data-sp-more]');
+  if (more) { e.stopPropagation(); return spItemMenu(more, list[+more.dataset.spMore]); }
+  const b = e.target.closest('[data-sp]');
+  if (!b) return;
+  const x = list[+b.dataset.sp];
+  if ((x.kind === 'playlist' || x.kind === 'album') && spReady()) { b.classList.add('loading'); spPlay(x, 'replace', `${x.title} afspelen`).finally(() => b.classList.remove('loading')); return; }
+  spItemMenu(b, x);
+});
+$('#spotify').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-sp]')) { e.preventDefault(); e.target.click(); } });
+$('#sp-client-save').addEventListener('click', async () => {
+  try {
+    const r = await api('prefs', { spotifyClientId: $('#sp-client').value });
+    toast(r.spotify ? 'Client ID opgeslagen. Klik op Koppelen.' : 'Client ID verwijderd');
+    await loadSpotifyStatus();
+  } catch (err) { toast(err.message); }
+});
+$('#sp-copy').addEventListener('click', () => { navigator.clipboard.writeText($('#sp-redirect').value).then(() => toast('Gekopieerd')).catch(() => $('#sp-redirect').select()); });
+$('#sp-connect').addEventListener('click', () => {
+  // inloggen gebeurt in je eigen browser; daarna meldt de server dat het gelukt is
+  window.open(`http://127.0.0.1:${location.port || 8421}/api/spotify/login`, '_blank', 'noopener');
+  toast('Log in bij Spotify in je browser en kom daarna terug');
+});
+$('#sp-disconnect').addEventListener('click', async () => {
+  if (!confirm('Spotify ontkoppelen? Je kunt later opnieuw koppelen.')) return;
+  try { await api('spotify/logout', {}); loadSpotifyStatus(); } catch (err) { toast(err.message); }
+});
+api('prefs').then(p => { $('#sp-client').value = p.spotifyClientId || ''; }).catch(() => { });
+loadSpotifyStatus();
 
 // ------------------------------------------------------------------ Contextmenu en invoervenster
 function openMenu(anchor, items) {

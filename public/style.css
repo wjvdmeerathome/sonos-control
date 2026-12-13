@@ -708,4 +708,34 @@ details.more p { margin: 6px 0; }
 .ls-facts { font-size: 13px; color: var(--muted); line-height: 1.6; margin: 10px 0 0; }
 .select.small { font-size: 12px; padding: 3px 8px; }
 
+/* ---------------- klikbare nummers en artiesten */
+button.ls-name { background: none; border: 0; padding: 0; color: var(--text); font: inherit; text-align: left; cursor: pointer; min-width: 0; }
+button.ls-name:hover { color: var(--accent); }
+.rc { position: relative; }
+.rc-more { position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; border-radius: 50%; background: rgba(0,0,0,.6); color: #fff; display: grid; place-items: center; opacity: 0; transition: opacity .15s; }
+.rc-more svg { width: 15px; height: 15px; }
+.rc:hover .rc-more, .rc-more:focus { opacity: 1; }
+.ar-top .li.clickable { cursor: pointer; border-radius: 8px; }
+.ar-top .li.clickable:hover { background: rgba(255,255,255,.06); }
+
+/* ---------------- Spotify */
+.sp-logo { display: inline-grid; place-items: center; width: 18px; height: 18px; color: #1ed760; margin-right: 7px; align-self: center; }
+.sp-logo svg { width: 18px; height: 18px; }
+.sp-tab { background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 99px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+.sp-tab.on { background: rgba(30,215,96,.15); border-color: rgba(30,215,96,.5); color: var(--text); }
+.sp-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.sp-bar .btn-primary svg { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; }
+.sp-tracks { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 2px 14px; max-height: 420px; overflow-y: auto; }
+.sp-tracks .li.clickable { cursor: pointer; border-radius: 8px; }
+.sp-tracks .li.clickable:hover { background: rgba(255,255,255,.06); }
+.sp-grid { max-height: 520px; overflow-y: auto; }
+.fav.round .fav-art { border-radius: 50%; overflow: hidden; }
+.fav.loading { opacity: .5; }
+.setting-block { border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+.sp-set-actions { display: flex; align-items: center; gap: 8px; }
+.sp-steps { margin: 8px 0 10px; padding-left: 20px; font-size: 13px; line-height: 1.55; color: var(--muted); }
+.sp-steps b { color: var(--text); }
+.sp-steps li { margin-bottom: 6px; }
+.sp-steps .key-row { margin-top: 6px; }
+
 [hidden] { display: none !important; }

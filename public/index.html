@@ -156,6 +156,11 @@
             <div id="favorites" class="favs"></div>
           </div>
 
+          <div class="card wide" id="spotify-card">
+            <h2><span class="sp-logo"></span>Spotify <span id="sp-user" class="count"></span>
+              <span class="h-actions" id="sp-tabs"></span></h2>
+            <div id="spotify"></div>
+          </div>
           <div class="card wide" id="listen-card">
             <h2>Jouw luistergedrag <span id="listen-sub" class="count"></span>
               <span class="h-actions">
@@ -210,6 +215,20 @@
         <span>Feiten over het nummer<small>Jaar, hitnoteringen en Top 2000 onder de titel (via Wikipedia, Wikidata, MusicBrainz en Deezer)</small></span>
         <input type="checkbox" class="switch" data-local-bool="songFacts">
       </label>
+      <div class="setting-block" id="sp-settings">
+        <div class="switch-row"><span>Spotify<small id="sp-set-status">Je playlists, Liked Songs en artiesten in de app, en elk nummer afspelen op Sonos</small></span>
+          <span class="sp-set-actions"><button type="button" class="btn-secondary small" id="sp-connect" hidden>Koppelen</button><button type="button" class="link-btn" id="sp-disconnect" hidden>ontkoppelen</button></span></div>
+        <details class="more" id="sp-setup"><summary>Spotify instellen (eenmalig, Premium nodig)</summary>
+          <ol class="sp-steps">
+            <li>Ga naar het <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">Spotify-dashboard voor ontwikkelaars</a> en log in met je Spotify-account. Wie de app aanmaakt, moet Spotify Premium hebben.</li>
+            <li>Kies <b>Create app</b>. Naam en omschrijving zijn vrij, bijvoorbeeld "Sonos Control". Vink <b>Web API</b> aan.</li>
+            <li>Vul bij <b>Redirect URIs</b> precies dit in en klik op Add:<div class="key-row"><input class="input" id="sp-redirect" readonly value="http://127.0.0.1:8421/api/spotify/callback"><button type="button" class="btn-secondary" id="sp-copy">Kopiëren</button></div></li>
+            <li>Sla op, open de app en kopieer de <b>Client ID</b> (een geheim is niet nodig). Plak hem hieronder.</li>
+            <li>Gebruiken anderen in huis jouw Client ID? Voeg hun Spotify-account dan toe bij <b>User Management</b>. Spotify staat maximaal 5 gebruikers per Client ID toe.</li>
+          </ol>
+          <div class="key-row"><input id="sp-client" class="input" placeholder="Spotify Client ID" autocomplete="off" spellcheck="false"><button type="button" class="btn-secondary" id="sp-client-save">Opslaan</button></div>
+        </details>
+      </div>
       <div class="switch-row">
         <span>Startscherm<small>Kaarten aan- en uitzetten en de volgorde bepalen</small></span>
         <button type="button" class="btn-secondary small" id="layout-open">Indelen…</button>

@@ -515,6 +515,8 @@ function installUpdate() {
 
 // ---------------------------------------------------------------- IPC
 ipcMain.on('show-main', showMainWindow);
+ipcMain.handle('has-spotify', () => { try { return !!app.getApplicationNameForProtocol('spotify://'); } catch { return false; } });
+ipcMain.on('open-spotify', (e, uri) => { if (/^spotify:[a-z]+:[^\s]+$/i.test(uri)) shell.openExternal(uri); });
 ipcMain.on('hide-mini', hideMini);
 ipcMain.handle('get-settings', () => settings());
 ipcMain.handle('set-setting', (e, key, value) => setSetting(key, value));
