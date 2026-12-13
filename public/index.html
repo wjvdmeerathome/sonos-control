@@ -89,7 +89,12 @@
 
         <div id="radio-history" class="radio-history" hidden></div>
 
-        <div class="panels">
+        <div id="layout-bar" class="layout-bar" hidden>
+          <span><b>Startscherm indelen</b> Sleep de kaarten of gebruik de pijltjes; met het oogje zet je een kaart aan of uit.</span>
+          <span class="lb-actions"><button id="layout-reset" class="link-btn" type="button">standaard herstellen</button>
+          <button id="layout-done" class="btn-primary small" type="button">Klaar</button></span>
+        </div>
+        <div class="panels" id="panels">
           <div class="card wide" id="video-card" hidden>
             <h2>Videoclip <span id="video-sub" class="count"></span>
               <span class="h-actions">
@@ -128,7 +133,7 @@
             <div id="queue" class="queue"></div>
           </div>
 
-          <div class="card wide">
+          <div class="card wide" id="favs-card">
             <h2>Sonos-favorieten
               <span class="h-actions">
                 <button id="browse-btn" class="btn-secondary small" type="button"></button>
@@ -154,6 +159,7 @@
             <div id="alarms"></div>
           </div>
         </div>
+        <div class="home-tools"><button id="layout-btn" class="link-btn" type="button"></button></div>
       </section>
     </main>
   </div>
@@ -182,6 +188,10 @@
         <span>Feiten over het nummer<small>Jaar, hitnoteringen en Top 2000 onder de titel (via Wikipedia, Wikidata, MusicBrainz en Deezer)</small></span>
         <input type="checkbox" class="switch" data-local-bool="songFacts">
       </label>
+      <div class="switch-row">
+        <span>Startscherm<small>Kaarten aan- en uitzetten en de volgorde bepalen</small></span>
+        <button type="button" class="btn-secondary small" id="layout-open">Indelen…</button>
+      </div>
       <label class="switch-row app-only">
         <span>Mini-speler bij minimaliseren</span>
         <input type="checkbox" class="switch" data-setting="miniEnabled">

@@ -612,4 +612,44 @@ details.more p { margin: 6px 0; }
 .st-chart text { fill: var(--muted); font-size: 10px; }
 .st-label .muted { text-transform: none; letter-spacing: 0; }
 
+/* ---------------- startscherm indelen */
+.card { position: relative; }
+.collapse-btn { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0; margin: 0 6px 0 -4px; width: 18px; height: 18px; display: inline-grid; place-items: center; align-self: center; flex: none; }
+.collapse-btn svg { width: 15px; height: 15px; transform: rotate(90deg); transition: transform .2s; }
+.card.collapsed .collapse-btn svg { transform: rotate(0deg); }
+.collapse-btn:hover { color: var(--text); }
+.card h2 { cursor: default; }
+.card.collapsed h2 { margin-bottom: 0; }
+.card.collapsed > :not(h2):not(.card-tools) { display: none !important; }
+.card.user-hidden { display: none; }
+.card-tools { display: none; }
+.home-tools { display: flex; justify-content: center; margin-top: 18px; }
+.home-tools .link-btn { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+.home-tools svg { width: 15px; height: 15px; }
+.layout-bar { position: sticky; top: -28px; z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-top: 30px; padding: 10px 14px; border-radius: 10px; background: #2a2112; border: 1px solid #4a3a1a; color: #ffd89a; font-size: 13px; }
+.layout-bar b { margin-right: 6px; }
+.lb-actions { display: flex; align-items: center; gap: 10px; }
+.layout-edit .panels { margin-top: 16px; }
+.layout-edit .home-tools { display: none; }
+.layout-edit .panels > .card { outline: 2px dashed rgba(245, 165, 36, .35); outline-offset: 2px; cursor: grab; }
+.layout-edit .panels > .card.user-hidden { display: block; opacity: .4; }
+.layout-edit .panels > .card[hidden] { display: block !important; opacity: .55; }
+.layout-edit .panels > .card[hidden] > :not(h2):not(.card-tools) { display: none !important; }
+.layout-edit .panels > .card > :not(h2):not(.card-tools) { pointer-events: none; max-height: 140px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 50%, transparent); mask-image: linear-gradient(#000 50%, transparent); }
+.layout-edit .card h2 .h-actions { visibility: hidden; }
+.layout-edit .card-tools { display: flex; align-items: center; gap: 4px; position: absolute; top: 10px; right: 10px; z-index: 3; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 2px 4px; }
+.card-tools button, .ct-grip { background: none; border: 0; color: var(--muted); cursor: pointer; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 6px; padding: 0; }
+.card-tools button:hover { color: var(--text); background: rgba(255,255,255,.08); }
+.card-tools svg { width: 16px; height: 16px; }
+.ct-grip { cursor: grab; fill: currentColor; }
+.ct-up svg { transform: rotate(-90deg); }
+.ct-down svg { transform: rotate(90deg); }
+.ct-eye[aria-pressed=false] { color: #ff8a80; }
+.ct-note { font-size: 11px; color: var(--muted); padding: 0 6px; max-width: 220px; }
+.card.dragging { opacity: .3; }
+.card.drop-before { box-shadow: -4px 0 0 var(--accent), 0 -4px 0 var(--accent); }
+.card.drop-after { box-shadow: 4px 0 0 var(--accent), 0 4px 0 var(--accent); }
+.card.wide.drop-before { box-shadow: 0 -4px 0 var(--accent); }
+.card.wide.drop-after { box-shadow: 0 4px 0 var(--accent); }
+
 [hidden] { display: none !important; }

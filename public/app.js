@@ -1083,6 +1083,109 @@ document.querySelectorAll('[data-local-bool]').forEach(el => {
   el.addEventListener('change', () => { if (el.dataset.localBool === 'songFacts') setSongFacts(el.checked); });
 });
 
+// ------------------------------------------------------------------ Startscherm indelen
+// Elke kaart kan in- en uitgeklapt worden; in de indeelmodus kun je kaarten verplaatsen en aan/uit zetten.
+// Opgeslagen in localStorage 'sonos.home' = { order: [...], hidden: [...], collapsed: [...] }.
+const HOME_DEFAULT = ['video-card', 'stats-card', 'lyrics-card', 'members-card', 'grouping-card', 'queue-card', 'favs-card', 'scenes-card', 'eq-card', 'alarms-card'];
+// deze verschijnen alleen als je ze zelf opent; ze kunnen wel verplaatst, maar niet uitgezet worden
+const HOME_ON_DEMAND = { 'video-card': 'verschijnt als je Videoclip aanzet', 'stats-card': 'verschijnt als je op de feiten onder de titel klikt', 'lyrics-card': 'verschijnt als je de songtekst onder de speler zet' };
+let home = (() => { try { return JSON.parse(localStorage.getItem('sonos.home')) || {}; } catch { return {}; } })();
+home = { order: Array.isArray(home.order) ? home.order : [], hidden: Array.isArray(home.hidden) ? home.hidden : [], collapsed: Array.isArray(home.collapsed) ? home.collapsed : [] };
+const saveHome = () => localStorage.setItem('sonos.home', JSON.stringify(home));
+const homeCards = () => [...$('#panels').children].filter(c => c.classList.contains('card') && c.id);
+const cardTitle = c => (c.querySelector('h2') ? [...c.querySelector('h2').childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim() : c.id);
+
+function applyHome() {
+  const panels = $('#panels');
+  const order = [...home.order.filter(id => HOME_DEFAULT.includes(id)), ...HOME_DEFAULT.filter(id => !home.order.includes(id))];
+  for (const id of order) { const c = document.getElementById(id); if (c) panels.appendChild(c); }
+  for (const c of homeCards()) {
+    c.classList.toggle('user-hidden', home.hidden.includes(c.id) && !HOME_ON_DEMAND[c.id]);
+    c.classList.toggle('collapsed', home.collapsed.includes(c.id));
+    const b = c.querySelector('.collapse-btn');
+    if (b) { b.setAttribute('aria-expanded', String(!home.collapsed.includes(c.id))); b.title = home.collapsed.includes(c.id) ? 'Uitklappen' : 'Inklappen'; }
+    const eye = c.querySelector('.ct-eye');
+    if (eye) { const off = home.hidden.includes(c.id); eye.innerHTML = off ? ICON.eyeOff : ICON.eye; eye.title = off ? 'Kaart aanzetten' : 'Kaart uitzetten'; eye.setAttribute('aria-pressed', String(!off)); }
+  }
+}
+function setupHome() {
+  for (const c of homeCards()) {
+    const h2 = c.querySelector('h2');
+    if (!h2 || h2.querySelector('.collapse-btn')) continue;
+    // inklapknop vóór de titel; klikken op de titel zelf klapt ook in/uit
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'collapse-btn'; b.innerHTML = ICON.chevron;
+    b.setAttribute('aria-label', `${cardTitle(c)} in- of uitklappen`);
+    h2.prepend(b);
+    h2.addEventListener('click', e => {
+      if (document.body.classList.contains('layout-edit')) return;
+      if (e.target.closest('.h-actions, select, input, a, button:not(.collapse-btn)')) return;
+      toggleCollapse(c.id);
+    });
+    // gereedschap voor de indeelmodus
+    const tools = document.createElement('div');
+    tools.className = 'card-tools';
+    tools.innerHTML = `<span class="ct-grip" title="Slepen om te verplaatsen">${ICON.grip}</span>
+      <button type="button" class="ct-up" title="Omhoog" aria-label="${cardTitle(c)} omhoog">${ICON.chevron}</button>
+      <button type="button" class="ct-down" title="Omlaag" aria-label="${cardTitle(c)} omlaag">${ICON.chevron}</button>
+      ${HOME_ON_DEMAND[c.id] ? `<span class="ct-note">${HOME_ON_DEMAND[c.id]}</span>` : `<button type="button" class="ct-eye" aria-label="${cardTitle(c)} aan of uit"></button>`}`;
+    c.prepend(tools);
+    tools.querySelector('.ct-up').addEventListener('click', () => moveCard(c.id, -1));
+    tools.querySelector('.ct-down').addEventListener('click', () => moveCard(c.id, 1));
+    const eye = tools.querySelector('.ct-eye');
+    if (eye) eye.addEventListener('click', () => {
+      home.hidden = home.hidden.includes(c.id) ? home.hidden.filter(x => x !== c.id) : [...home.hidden, c.id];
+      saveHome(); applyHome();
+    });
+    // slepen
+    c.addEventListener('dragstart', e => { if (!document.body.classList.contains('layout-edit')) return e.preventDefault(); c.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', c.id); });
+    c.addEventListener('dragend', () => { c.classList.remove('dragging'); homeCards().forEach(x => x.classList.remove('drop-before', 'drop-after')); });
+    c.addEventListener('dragover', e => {
+      if (!document.body.classList.contains('layout-edit')) return;
+      e.preventDefault();
+      const r = c.getBoundingClientRect();
+      const after = c.classList.contains('wide') ? e.clientY > r.top + r.height / 2 : e.clientX > r.left + r.width / 2 || e.clientY > r.bottom - 10;
+      homeCards().forEach(x => x.classList.remove('drop-before', 'drop-after'));
+      c.classList.add(after ? 'drop-after' : 'drop-before');
+    });
+    c.addEventListener('drop', e => {
+      e.preventDefault();
+      const from = e.dataTransfer.getData('text/plain');
+      const after = c.classList.contains('drop-after');
+      if (!from || from === c.id) return;
+      const ids = homeCards().map(x => x.id).filter(x => x !== from);
+      ids.splice(ids.indexOf(c.id) + (after ? 1 : 0), 0, from);
+      home.order = ids; saveHome(); applyHome();
+    });
+  }
+  applyHome();
+  $('#layout-btn').innerHTML = `${ICON.layout} Startscherm indelen`;
+}
+function toggleCollapse(id) {
+  home.collapsed = home.collapsed.includes(id) ? home.collapsed.filter(x => x !== id) : [...home.collapsed, id];
+  saveHome(); applyHome();
+}
+function moveCard(id, d) {
+  const ids = homeCards().map(x => x.id);
+  const i = ids.indexOf(id), j = i + d;
+  if (j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  home.order = ids; saveHome(); applyHome();
+  document.getElementById(id).querySelector(d < 0 ? '.ct-up' : '.ct-down').focus();
+}
+function setLayoutEdit(on) {
+  document.body.classList.toggle('layout-edit', on);
+  $('#layout-bar').hidden = !on;
+  homeCards().forEach(c => { c.draggable = on; });
+  if (on) $('#layout-bar').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+setupHome();
+$('#layout-btn').addEventListener('click', () => setLayoutEdit(true));
+$('#layout-done').addEventListener('click', () => setLayoutEdit(false));
+$('#layout-reset').addEventListener('click', () => { home = { order: [], hidden: [], collapsed: [] }; saveHome(); applyHome(); });
+$('#layout-open').addEventListener('click', () => { $('#settings').close(); setLayoutEdit(true); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.body.classList.contains('layout-edit') && !document.querySelector('dialog[open]')) setLayoutEdit(false); });
+
 // Instellingen die alleen in deze app/browser gelden (ook in de webversie)
 document.querySelectorAll('[data-local]').forEach(el => {
   el.value = localStorage.getItem('sonos.' + el.dataset.local) || el.querySelector('option').value;
