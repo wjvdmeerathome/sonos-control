@@ -1487,9 +1487,9 @@ function pcStartSpotifyPoll() {
 async function pcWithSpotifyApp(run) {
   try { return await run(); } catch (e) {
     if (e.code !== 'no-device') throw e;
-    if (!(window.sonosApp && window.sonosApp.openSpotify && spotifyApp)) throw e;
-    toast('Spotify wordt geopend…');
-    window.sonosApp.openSpotify('spotify:');
+    if (!(window.sonosApp && window.sonosApp.startSpotify && spotifyApp)) throw e;
+    toast('Spotify wordt op de achtergrond gestart…');
+    await window.sonosApp.startSpotify();
     for (let i = 0; i < 6; i++) {
       await new Promise(r => setTimeout(r, 2500));
       try { return await run(); } catch (e2) { if (e2.code !== 'no-device') throw e2; }

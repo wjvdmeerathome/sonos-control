@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('sonosApp', {
   // Spotify-app openen (spotify:-links), als die geïnstalleerd is
   hasSpotify: () => ipcRenderer.invoke('has-spotify'),
   openSpotify: uri => ipcRenderer.send('open-spotify', uri),
+  startSpotify: () => ipcRenderer.invoke('start-spotify'),
+  showSpotify: () => ipcRenderer.send('show-spotify'),
   // pc-geluid naar Sonos
   startPcAudio: groupId => ipcRenderer.invoke('pc-audio-start', groupId),
   getPcAudioStatus: () => ipcRenderer.invoke('pc-audio-status'),

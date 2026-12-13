@@ -29,7 +29,7 @@ let quitting = false;
 
 // ---------------------------------------------------------------- instellingen en vensterpositie
 const stateFile = () => path.join(app.getPath('userData'), 'window-state.json');
-const DEFAULTS = { miniEnabled: true, mediaKeys: true, volumeKeys: false, autoStart: false, closeToTray: true, notifications: false, smtc: false };
+const DEFAULTS = { miniEnabled: true, mediaKeys: true, volumeKeys: false, autoStart: false, closeToTray: true, notifications: false, smtc: false, spotifyHidden: true, spotifyClose: true };
 let winState = {};
 function loadState() {
   try { winState = JSON.parse(fs.readFileSync(stateFile(), 'utf8')); } catch { winState = {}; }
@@ -514,6 +514,42 @@ function installUpdate() {
 }
 
 // ---------------------------------------------------------------- IPC
+// ---------------------------------------------------------------- Spotify op de achtergrond (voor "Deze pc")
+// Spotify-muziek kan alleen Spotify's eigen speler afspelen. Die starten we geminimaliseerd en verbergen
+// we, zodat je alles in Sonos Control doet. Alleen als wij hem zelf starten; een open Spotify laten we met rust.
+const { execFile, spawn } = require('child_process');
+let spotifyStartedByUs = false;
+function spotifyRunning() {
+  return new Promise(res => execFile('tasklist', ['/FI', 'IMAGENAME eq Spotify.exe', '/NH'], { windowsHide: true }, (e, out) => res(!e && /spotify\.exe/i.test(out || ''))));
+}
+const HIDE_PS = n => `Add-Type -Namespace SC -Name W -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);';
+$end = (Get-Date).AddSeconds(${n}); $seen = $null
+while ((Get-Date) -lt $end) {
+  foreach ($p in Get-Process Spotify -ErrorAction SilentlyContinue) {
+    if ($p.MainWindowHandle -ne 0) { [SC.W]::ShowWindow($p.MainWindowHandle, 0) | Out-Null; if (-not $seen) { $seen = Get-Date } }
+  }
+  if ($seen -and ((Get-Date) - $seen).TotalSeconds -gt 6) { break }
+  Start-Sleep -Milliseconds 250
+}`;
+function hideSpotify(seconds = 25) {
+  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', HIDE_PS(seconds)], { windowsHide: true }, () => { });
+}
+async function startSpotify() {
+  if (await spotifyRunning()) return { started: false };
+  const candidates = [
+    path.join(process.env.APPDATA || '', 'Spotify', 'Spotify.exe'), // versie van spotify.com
+    path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WindowsApps', 'Spotify.exe'), // Microsoft Store (app-alias)
+  ];
+  const exe = candidates.find(f => { try { return fs.existsSync(f); } catch { return false; } });
+  if (!exe) { shell.openExternal('spotify:'); }
+  else spawn(exe, ['--minimized'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  spotifyStartedByUs = true;
+  if (settings().spotifyHidden) hideSpotify();
+  return { started: true };
+}
+ipcMain.handle('start-spotify', () => startSpotify());
+ipcMain.on('show-spotify', () => shell.openExternal('spotify:'));
+
 ipcMain.on('show-main', showMainWindow);
 ipcMain.handle('has-spotify', () => { try { return !!app.getApplicationNameForProtocol('spotify://'); } catch { return false; } });
 ipcMain.on('open-spotify', (e, uri) => { if (uri === 'spotify:' || /^spotify:[a-z]+:[^\s]+$/i.test(uri)) shell.openExternal(uri); });
@@ -573,6 +609,8 @@ app.on('before-quit', e => {
   e.preventDefault();
   cleanedUp = true;
   globalShortcut.unregisterAll();
+  // Spotify die we zelf (onzichtbaar) hebben gestart, ook weer afsluiten
+  if (spotifyStartedByUs && settings().spotifyClose) execFile('taskkill', ['/IM', 'Spotify.exe', '/F'], { windowsHide: true }, () => { });
   Promise.race([sonos.shutdown(), new Promise(r => setTimeout(r, 1500))]).finally(() => app.quit());
 });
 
