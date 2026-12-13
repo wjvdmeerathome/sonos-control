@@ -14,6 +14,7 @@ The interface is in Dutch.
 - Queue: see what's next, jump to a track, drag to reorder, remove tracks, clear the queue or save it as a Sonos playlist
 - Browse Sonos playlists and the music library (shared folders/NAS), and delete Sonos playlists
 - Radio search: find stations (via TuneIn), play them and save them as Sonos favorites
+- **Radio with album art**: while a station plays, the app looks up the cover and album of the current song (via Deezer) and shows it together with the station. Choose one of four layouts in the settings: cover with station stamp, station on top with recently played songs, station in the spotlight, or stacked cards
 - Scenes such as "Morning" or "Everything off": group rooms, set the volume and start a favorite in one click, with an optional global hotkey and a tray entry
 - Sleep timer (15 minutes to 1.5 hours)
 - Sound settings per speaker: bass, treble, loudness, plus night mode and speech enhancement on soundbars

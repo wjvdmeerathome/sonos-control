@@ -31,11 +31,15 @@
 
       <section id="player" class="player" hidden>
         <div class="now">
+          <div id="radio-bg" class="radio-bg" hidden></div>
           <div class="art-wrap"><img id="art" alt=""><div id="art-ph" class="art-ph"></div>
+            <img id="art-station" class="art-station" alt="" hidden>
+            <div id="station-badge" class="station-badge" hidden><img alt=""></div>
             <div id="art-lyrics" class="lyrics art-lyrics" hidden></div></div>
           <div class="info">
             <div id="group-name" class="group-name"></div>
-            <h1 id="title"></h1>
+            <div id="station-row" class="station-row" hidden><img id="station-logo" alt=""><span id="station-name"></span></div>
+            <div class="title-row"><img id="song-thumb" class="song-thumb" alt="" hidden><h1 id="title"></h1></div>
             <div id="artist" class="artist"></div>
             <div id="album" class="album"></div>
             <div class="now-actions">
@@ -77,6 +81,8 @@
             </div>
           </div>
         </div>
+
+        <div id="radio-history" class="radio-history" hidden></div>
 
         <div class="panels">
           <div class="card wide" id="video-card" hidden>
@@ -146,34 +152,43 @@
     <form method="dialog">
       <h2>Instellingen</h2>
       <label class="switch-row">
+        <span>Weergave bij radio<small>Hoe de zender en de hoes van het nummer worden getoond</small></span>
+        <select class="select" data-local="radioLayout">
+          <option value="a">Hoes met zenderstempel</option>
+          <option value="b">Zender bovenaan, met eerder gedraaid</option>
+          <option value="c">Zender centraal</option>
+          <option value="d">Gestapelde kaarten</option>
+        </select>
+      </label>
+      <label class="switch-row app-only">
         <span>Mini-speler bij minimaliseren</span>
         <input type="checkbox" class="switch" data-setting="miniEnabled">
       </label>
-      <label class="switch-row">
+      <label class="switch-row app-only">
         <span>Mediatoetsen bedienen Sonos<small>Play/pauze, volgende en vorige op je toetsenbord</small></span>
         <input type="checkbox" class="switch" data-setting="mediaKeys">
       </label>
-      <label class="switch-row">
+      <label class="switch-row app-only">
         <span>Volumetoetsen bedienen Sonos<small>Let op: ze regelen dan niet meer het volume van de pc</small></span>
         <input type="checkbox" class="switch" data-setting="volumeKeys">
       </label>
-      <label class="switch-row">
+      <label class="switch-row app-only">
         <span>Windows-mediabediening<small>Sonos verschijnt bij het volume-pop-up en het vergrendelscherm van Windows; de mediatoetsen gaan dan via Windows</small></span>
         <input type="checkbox" class="switch" data-setting="smtc">
       </label>
-      <label class="switch-row">
+      <label class="switch-row app-only">
         <span>Melding bij nieuw nummer<small>Alleen als de app niet op de voorgrond staat</small></span>
         <input type="checkbox" class="switch" data-setting="notifications">
       </label>
-      <label class="switch-row">
+      <label class="switch-row app-only">
         <span>Starten met Windows<small>Start verborgen in het systeemvak</small></span>
         <input type="checkbox" class="switch" data-setting="autoStart">
       </label>
-      <label class="switch-row">
+      <label class="switch-row app-only">
         <span>Sluiten naar systeemvak<small>Het kruisje verbergt de app; afsluiten via het icoon bij de klok</small></span>
         <input type="checkbox" class="switch" data-setting="closeToTray">
       </label>
-      <div class="about">
+      <div class="about app-only">
         <div><strong>Sonos Control</strong> <span id="version"></span><div id="update-status" class="muted"></div></div>
         <button type="button" id="check-updates" class="btn-secondary">Controleren op updates</button>
       </div>

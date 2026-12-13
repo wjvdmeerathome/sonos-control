@@ -291,6 +291,7 @@ async function groupState(g) {
     let album = val(meta, 'album');
     let art = absArt(val(meta, 'albumArtURI'), ip);
     let source = 'music';
+    let radioExtra = null;
     const station = val(mediaMeta, 'title');
     const isStream = STREAM_RE.test(mediaUri) || STREAM_RE.test(uri);
 
@@ -308,10 +309,27 @@ async function groupState(g) {
       }
       if (station && station !== title) album = station;
       if (!art) art = absArt(val(mediaMeta, 'albumArtURI'), ip);
+      radioExtra = { name: station || title, art: absArt(val(mediaMeta, 'albumArtURI'), ip) || art };
     } else if (/^x-rincon-stream:/.test(mediaUri)) {
       source = 'linein'; title = title || 'Line-in'; artist = artist || '';
     } else if (/^x-sonos-htastream:/.test(mediaUri)) {
       source = 'tv'; title = 'TV'; artist = '';
+    }
+
+    let radioInfo = null;
+    if (radioExtra) {
+      // hoes van het nummer erbij zoeken; het zenderlogo blijft apart beschikbaar
+      const song = artist && title ? songCover(artist, title) : null;
+      if (song) {
+        if (norm(song.title) === norm(title)) title = song.title;
+        if (norm(song.artist) === norm(artist)) artist = song.artist;
+        art = song.art;
+        album = song.album || '';
+      } else {
+        album = '';
+      }
+      noteRadioTrack(g.id, radioExtra.name, artist, title, song);
+      radioInfo = { station: radioExtra.name, stationArt: radioExtra.art, cover: !!song, history: (radioHistory.get(g.id) || []).slice(1) };
     }
 
     const pm = PLAYMODES[tag(ts, 'PlayMode')] || [false, 'none'];
@@ -326,6 +344,7 @@ async function groupState(g) {
         position: toSec(tag(pi, 'RelTime')),
         number: +tag(pi, 'Track') || 0,
       },
+      radio: radioInfo,
       empty: !mediaUri && !uri,
       queueActive: mediaUri.startsWith('x-rincon-queue:'),
       sleep: sl ? toSec(tag(sl, 'RemainingSleepTimerDuration')) : 0,
@@ -337,6 +356,54 @@ async function groupState(g) {
     topo.at = 0; // volgende keer topologie opnieuw laden
     return { ...base, error: e.message, members: g.members.map(m => ({ uuid: m.uuid, name: m.name, volume: 0, mute: false })) };
   }
+}
+
+// ---------------------------------------------------------------- Radio: hoes en geschiedenis
+// Radiozenders geven alleen "artiest - titel" door. De hoes en het album zoeken we op bij Deezer (geen sleutel nodig).
+const coverCache = new Map(); // sleutel -> { at, value } (value null = niet gevonden; undefined = bezig)
+function songCover(artist, title) {
+  const key = norm(artist) + '|' + norm(title);
+  const hit = coverCache.get(key);
+  if (hit && (hit.value !== undefined || Date.now() - hit.at < 30000)) return hit.value || null;
+  coverCache.set(key, { at: Date.now(), value: undefined });
+  findSongCover(artist, title)
+    .then(v => { coverCache.set(key, { at: Date.now(), value: v }); if (v) scheduleStatePush(50); })
+    .catch(() => coverCache.set(key, { at: Date.now(), value: null }));
+  if (coverCache.size > 500) coverCache.delete(coverCache.keys().next().value);
+  return null;
+}
+async function findSongCover(artist, title) {
+  const first = artist.split(/\s+(?:ft\.?|feat\.?|featuring|x|vs\.?|&|and|met)\s+|,|\//i)[0].trim();
+  const t = title.replace(/\s*[([].*?[)\]]\s*/g, ' ').trim();
+  const q = `artist:"${first}" track:"${t}"`;
+  const r = await getJson(`https://api.deezer.com/search?q=${encodeURIComponent(q)}&limit=10`, 8000, 'Deezer');
+  const nt = norm(t), na = norm(first);
+  const hits = (r.data || []).filter(x => {
+    const xt = norm(x.title), xa = norm(x.artist && x.artist.name);
+    return (xt === nt || xt.startsWith(nt + ' ')) && (xa.includes(na) || na.includes(xa));
+  });
+  if (!hits.length) return null;
+  // liefst een echt album, anders de single
+  const best = hits.find(x => x.album && norm(x.album.title) !== norm(x.title)) || hits[0];
+  return {
+    title: best.title_short || best.title,
+    artist: best.artist.name,
+    album: best.album && norm(best.album.title) !== norm(best.title) ? best.album.title : '',
+    art: best.album && (best.album.cover_xl || best.album.cover_big),
+    thumb: best.album && best.album.cover_medium,
+  };
+}
+const radioHistory = new Map(); // groep -> laatste nummers, nieuwste eerst
+function noteRadioTrack(groupId, station, artist, title, song) {
+  if (!title || title === station) return;
+  const list = radioHistory.get(groupId) || [];
+  const top = list[0];
+  if (top && top.station === station && norm(top.title) === norm(title) && norm(top.artist) === norm(artist)) {
+    if (song && !top.art) top.art = song.thumb || song.art;
+    return;
+  }
+  list.unshift({ station, artist, title, art: song ? song.thumb || song.art : null, at: Date.now() });
+  radioHistory.set(groupId, list.filter(x => x.station === station).slice(0, 11));
 }
 
 // ---------------------------------------------------------------- Favorites

@@ -1,6 +1,7 @@
 'use strict';
 
 const $ = s => document.querySelector(s);
+const norm = x => String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const enc = encodeURIComponent;
 
@@ -226,7 +227,8 @@ function renderPlayer(g) {
   document.title = g.track && g.track.title ? `${g.track.title} — Sonos` : 'Sonos Control';
 
   const art = $('#art');
-  const src = g.track && g.track.art;
+  const r = g.source === 'radio' && g.radio;
+  const src = (r && radioLayout === 'c' && r.stationArt) || (g.track && g.track.art);
   if (src) {
     if (art.getAttribute('src') !== src) art.src = src;
     art.hidden = false;
@@ -269,6 +271,7 @@ function renderPlayer(g) {
   $('#mute').classList.toggle('on', !!muted);
 
   renderNowActions(g);
+  renderRadio(g);
   renderMembers(g);
   renderGrouping(g);
   renderQueueHighlight(g);
@@ -812,6 +815,108 @@ let lyricsLine = -1;
 let lyricsUserScroll = 0;
 const trackInfo = g => (g && !g.empty && !g.error && ['music', 'radio'].includes(g.source) && g.track.title && g.track.artist ? g.track : null);
 const lyricsEl = () => (lyricsMode === 'art' ? $('#art-lyrics') : lyricsMode === 'full' ? $('#full-lyrics') : $('#lyrics'));
+
+// ------------------------------------------------------------------ Radio-weergave
+// Vier weergaven (instelling "Weergave bij radio"): a = hoes met zenderstempel, b = zender bovenaan met
+// eerder gedraaid, c = zender centraal, d = gestapelde kaarten.
+let radioLayout = localStorage.getItem('sonos.radioLayout') || 'a';
+let radioFlip = false;
+let radioFlipTimer = null;
+let radioHistSig = '';
+const RADIO_LAYOUTS = ['a', 'b', 'c', 'd'];
+
+function setImg(el, src) {
+  if (!src) { el.removeAttribute('src'); return; }
+  if (el.getAttribute('src') !== src) el.src = src;
+}
+
+function renderRadio(g) {
+  const now = document.querySelector('.now');
+  const r = !g.error && g.source === 'radio' && g.radio ? g.radio : null;
+  for (const l of RADIO_LAYOUTS) now.classList.toggle('radio-' + l, !!r && radioLayout === l);
+  now.classList.toggle('radio', !!r);
+  now.classList.toggle('has-cover', !!(r && r.cover));
+  const L = r ? radioLayout : '';
+  const cover = !!(r && r.cover);
+
+  // stempel op de hoes (a), alleen als er een echte hoes is
+  const badge = $('#station-badge');
+  badge.hidden = !(L === 'a' && cover && r.stationArt);
+  if (!badge.hidden) setImg(badge.querySelector('img'), r.stationArt);
+
+  // regel met de zender boven de titel (a, b en d)
+  const row = $('#station-row');
+  row.hidden = !r;
+  if (!row.hidden) {
+    // zonder nummerinfo staat de zender al als titel
+    const onlyStation = norm(g.track.title) === norm(r.station);
+    $('#station-name').textContent = onlyStation ? 'Live' : L === 'b' ? `${r.station} · live` : `Live · ${r.station}`;
+    setImg($('#station-logo'), r.stationArt);
+    $('#station-logo').hidden = L !== 'b' || !r.stationArt;
+  }
+
+  // c: groot zenderlogo, hoesje klein naast de titel
+  const thumb = $('#song-thumb');
+  thumb.hidden = !(L === 'c' && cover);
+  if (!thumb.hidden) setImg(thumb, g.track.art);
+  const bg = $('#radio-bg');
+  bg.hidden = L !== 'c';
+  if (L === 'c') bg.style.backgroundImage = r.stationArt ? `url("${r.stationArt.replace(/"/g, '%22')}")` : '';
+
+  // d: zender en hoes als twee kaarten die om de beurt voor komen
+  const st = $('#art-station');
+  st.hidden = !(L === 'd' && cover && r.stationArt);
+  if (!st.hidden) setImg(st, r.stationArt);
+  now.classList.toggle('flip', L === 'd' && radioFlip);
+  if (L === 'd' && cover && !radioFlipTimer) radioFlipTimer = setInterval(() => { radioFlip = !radioFlip; document.querySelector('.now').classList.toggle('flip', radioFlip); }, 10000);
+  if ((L !== 'd' || !cover) && radioFlipTimer) { clearInterval(radioFlipTimer); radioFlipTimer = null; radioFlip = false; }
+
+  // b: eerder gedraaid
+  const hist = $('#radio-history');
+  const items = L === 'b' ? (r.history || []) : [];
+  hist.hidden = !items.length;
+  const sig = JSON.stringify(items);
+  if (sig !== radioHistSig) {
+    radioHistSig = sig;
+    hist.innerHTML = items.length ? `<div class="rh-title">Eerder gedraaid op ${esc(r.station)}</div><div class="rh-list">${items.map(x => `
+      <button class="rh-item" type="button" data-artist="${esc(x.artist)}" title="Meer over ${esc(x.artist)}">
+        <span class="rh-art">${x.art ? `<img src="${esc(x.art)}" alt="" loading="lazy">` : ICON.radio || ''}</span>
+        <span class="rh-text"><span class="rh-t">${esc(x.title)}</span><span class="rh-a">${esc(x.artist)}</span></span>
+        <span class="rh-time">${new Date(x.at).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })}</span>
+      </button>`).join('')}</div>` : '';
+  }
+}
+$('#radio-history').addEventListener('click', e => {
+  const b = e.target.closest('.rh-item');
+  if (b && b.dataset.artist) openArtist(b.dataset.artist);
+});
+for (const id of ['#art-station', '#art']) {
+  $(id).addEventListener('click', () => {
+    if (!document.querySelector('.now.radio-d.has-cover')) return;
+    radioFlip = !radioFlip;
+    document.querySelector('.now').classList.toggle('flip', radioFlip);
+  });
+}
+function setRadioLayout(v) {
+  if (!RADIO_LAYOUTS.includes(v)) return;
+  radioLayout = v;
+  localStorage.setItem('sonos.radioLayout', v);
+  const g = currentGroup();
+  if (g) renderPlayer(g);
+}
+
+// Instellingen die alleen in deze app/browser gelden (ook in de webversie)
+document.querySelectorAll('[data-local]').forEach(el => {
+  el.value = localStorage.getItem('sonos.' + el.dataset.local) || el.querySelector('option').value;
+  el.addEventListener('change', () => { if (el.dataset.local === 'radioLayout') setRadioLayout(el.value); });
+});
+if (!window.sonosApp) {
+  document.querySelectorAll('#settings .app-only').forEach(el => { el.hidden = true; });
+  const sb = $('#settings-btn');
+  sb.innerHTML = ICON.gear;
+  sb.hidden = false;
+  sb.addEventListener('click', () => $('#settings').showModal());
+}
 
 function renderNowActions(g) {
   const t = trackInfo(g);

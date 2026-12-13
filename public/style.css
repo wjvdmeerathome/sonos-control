@@ -509,4 +509,55 @@ details.more p { margin: 6px 0; }
 .ar-members .past { color: var(--muted); }
 .ar-credit { font-size: 11px; color: var(--muted); margin-top: 18px; }
 .ar-loading { padding: 40px 0; text-align: center; }
+/* ---------------- radio-weergaven */
+.now { position: relative; }
+.title-row { display: flex; align-items: center; gap: 14px; }
+.title-row h1 { min-width: 0; }
+.song-thumb { width: 64px; height: 64px; border-radius: 8px; object-fit: cover; flex: none; box-shadow: 0 6px 18px rgba(0,0,0,.4); }
+.station-row { display: inline-flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 12px; font-weight: 600; color: #ff8a80; background: rgba(255, 82, 82, .12); padding: 3px 10px 3px 8px; border-radius: 99px; }
+.station-row::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #ff5252; animation: livepulse 2s infinite; }
+@keyframes livepulse { 50% { opacity: .35; } }
+.station-row img { width: 22px; height: 22px; border-radius: 5px; object-fit: cover; background: #fff; }
+.station-row img[hidden] { display: none; }
+.now.radio-b .station-row { background: none; padding: 0; color: var(--muted); font-size: 13px; }
+.now.radio-b .station-row::before { display: none; }
+.now.radio-b .station-row img { width: 30px; height: 30px; }
+
+/* a: stempel */
+.station-badge { position: absolute; right: 12px; bottom: 12px; z-index: 3; width: 22%; aspect-ratio: 1; border-radius: 50%; overflow: hidden; background: #fff; border: 3px solid var(--bg); box-shadow: 0 4px 14px rgba(0,0,0,.5); }
+.station-badge img { width: 100%; height: 100%; object-fit: cover; }
+
+/* c: zender centraal */
+.radio-bg { position: absolute; inset: -14px; z-index: -1; border-radius: calc(var(--radius) + 8px); overflow: hidden; background-size: 0 0; }
+.radio-bg::before { content: ''; position: absolute; inset: -60px; background-image: inherit; background-size: cover; background-position: center; filter: blur(50px) saturate(1.8) brightness(.5); transform: scale(1.2); }
+.now.radio-c { isolation: isolate; }
+.now.radio-c .art-wrap img#art { object-fit: cover; background: #fff; }
+
+/* d: gestapelde kaarten */
+.now.radio-d.has-cover .art-wrap { overflow: visible; background: none; box-shadow: none; }
+.now.radio-d.has-cover .art-wrap img#art,
+.now.radio-d.has-cover .art-station { position: absolute; width: 88%; height: 88%; border-radius: var(--radius); box-shadow: 0 16px 40px rgba(0,0,0,.5); transition: left .6s ease, top .6s ease, filter .6s; cursor: pointer; }
+.now.radio-d.has-cover .art-wrap img#art { left: 0; top: 12%; z-index: 2; }
+.art-station { object-fit: cover; background: #fff; display: block; }
+.now.radio-d.has-cover .art-station { left: 12%; top: 0; z-index: 1; filter: brightness(.6); }
+.now.radio-d.has-cover.flip .art-wrap img#art { left: 12%; top: 0; z-index: 1; filter: brightness(.6); }
+.now.radio-d.has-cover.flip .art-station { left: 0; top: 12%; z-index: 2; filter: none; }
+.now.radio-d.has-cover .art-ph { display: none; }
+
+/* b: eerder gedraaid */
+.radio-history { margin-top: 26px; }
+.rh-title { color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .8px; margin-bottom: 10px; }
+.rh-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; }
+.rh-item { display: grid; grid-template-columns: 44px 1fr auto; gap: 10px; align-items: center; text-align: left; padding: 8px; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; font: inherit; }
+.rh-item:hover { background: rgba(255,255,255,.05); }
+.rh-art { width: 44px; height: 44px; border-radius: 6px; overflow: hidden; background: #26272c; display: grid; place-items: center; color: #6a6b72; }
+.rh-art img { width: 100%; height: 100%; object-fit: cover; }
+.rh-art svg { width: 22px; height: 22px; }
+.rh-text { min-width: 0; display: flex; flex-direction: column; }
+.rh-t, .rh-a { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rh-t { font-size: 14px; }
+.rh-a { font-size: 12px; color: var(--muted); }
+.rh-time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+#settings .select { max-width: 230px; }
+
 [hidden] { display: none !important; }
