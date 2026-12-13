@@ -50,6 +50,7 @@
             <div class="now-actions">
               <button id="lyrics-btn" class="btn-secondary small" type="button" aria-pressed="false"></button>
               <button id="video-btn" class="btn-secondary small" type="button" aria-pressed="false" hidden></button>
+              <button id="move-btn" class="btn-secondary small" type="button" hidden></button>
             </div>
 
             <div class="progress" id="progress-wrap">
@@ -214,6 +215,14 @@
       <label class="switch-row">
         <span>Feiten over het nummer<small>Jaar, hitnoteringen en Top 2000 onder de titel (via Wikipedia, Wikidata, MusicBrainz en Deezer)</small></span>
         <input type="checkbox" class="switch" data-local-bool="songFacts">
+      </label>
+      <label class="switch-row">
+        <span>Deze pc als kamer<small>Radio en Spotify ook op de luidsprekers of koptelefoon van deze pc, met "Verder op deze pc" en "Naar Sonos"</small></span>
+        <input type="checkbox" class="switch" data-local-bool="pcRoom">
+      </label>
+      <label class="switch-row" id="pc-out-row" hidden>
+        <span>Geluid van deze pc via<small>Voor radio; Spotify kiest zijn eigen uitgang in de Spotify-app</small></span>
+        <select class="select" id="pc-out"><option value="">Standaard</option></select>
       </label>
       <div class="setting-block" id="sp-settings">
         <div class="switch-row"><span>Spotify<small id="sp-set-status">Je playlists, Liked Songs en artiesten in de app, en elk nummer afspelen op Sonos</small></span>

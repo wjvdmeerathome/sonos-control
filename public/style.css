@@ -770,4 +770,9 @@ button.ls-name:hover { color: var(--accent); }
 .al-track:hover .sp-more, .al-track .sp-more:focus { opacity: 1; }
 #album.artist-link:hover { color: var(--text); }
 
+/* Deze pc */
+body.pc-selected #members-card, body.pc-selected #grouping-card, body.pc-selected #eq-card, body.pc-selected #queue-card { display: none !important; }
+#move-btn { display: inline-flex; align-items: center; gap: 6px; }
+#move-btn svg { width: 15px; height: 15px; }
+
 [hidden] { display: none !important; }

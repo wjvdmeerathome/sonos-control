@@ -22,9 +22,11 @@ const pending = new Map();  // optimistische waarden: key -> { value, until }
 // ------------------------------------------------------------------ API
 async function api(path, body) {
   const opts = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  // de kamer "Deze pc" bestaat alleen in de app zelf
+  if (/^(group|player)\/pc-local\//.test(path)) return pcApi(path.split('/').slice(2).join('/'), body);
   const r = await fetch('/api/' + path, opts);
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || r.statusText);
+  if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), { code: j.code });
   return j;
 }
 
@@ -39,7 +41,7 @@ async function act(path, body = {}) {
 }
 
 function applyState(s) {
-  groups = s.groups;
+  groups = withPc(s.groups);
   setStatus(null);
   render();
   updateSmtc();
@@ -113,7 +115,7 @@ async function loadScenes() {
 
 async function loadEq() {
   const g = currentGroup();
-  if (!g) return;
+  if (!g || g.virtual) return;
   if (!g.members.some(m => m.uuid === eqRoom)) eqRoom = g.members[0].uuid;
   const room = eqRoom;
   try {
@@ -145,7 +147,8 @@ function select(id) {
   const changed = id !== selected;
   selected = id;
   localStorage.setItem('sonos.group', id);
-  api('selected', { id }).catch(() => { });
+  if (id !== 'pc-local') api('selected', { id }).catch(() => { });
+  document.body.classList.toggle('pc-selected', id === 'pc-local');
   if (changed) {
     membersSig = '';
     queue = null;
@@ -190,6 +193,7 @@ function setSlider(el, value, key) {
 
 // ------------------------------------------------------------------ Render
 function sourceIcon(g) {
+  if (g.virtual) return ICON.pc;
   return g.source === 'radio' ? ICON.radio : g.source === 'tv' ? ICON.tv : g.source === 'pc' ? ICON.pc : ICON.note;
 }
 
@@ -316,7 +320,7 @@ function renderMembers(g) {
 }
 
 function renderGrouping(g) {
-  const all = groups.flatMap(x => x.members.map(m => ({ ...m, groupId: x.id })))
+  const all = groups.filter(x => !x.virtual).flatMap(x => x.members.map(m => ({ ...m, groupId: x.id })))
     .sort((a, b) => a.name.localeCompare(b.name));
   $('#grouping-card').hidden = all.length < 2;
   if (all.length < 2) return;
@@ -1086,7 +1090,10 @@ function setSongFacts(on) {
 }
 document.querySelectorAll('[data-local-bool]').forEach(el => {
   el.checked = localStorage.getItem('sonos.' + el.dataset.localBool) !== '0';
-  el.addEventListener('change', () => { if (el.dataset.localBool === 'songFacts') setSongFacts(el.checked); });
+  el.addEventListener('change', () => {
+    if (el.dataset.localBool === 'songFacts') setSongFacts(el.checked);
+    if (el.dataset.localBool === 'pcRoom') setPcRoom(el.checked);
+  });
 });
 
 // ------------------------------------------------------------------ Startscherm indelen
@@ -1382,6 +1389,249 @@ $('#listen-clear').addEventListener('click', async () => {
   try { await api('listening/clear', {}); recent = []; renderRecent(); loadListening(true); toast('Luistergeschiedenis gewist'); } catch (err) { toast(err.message); }
 });
 
+// ------------------------------------------------------------------ Deze pc
+// Een extra kamer die alleen in de app bestaat: radio speelt de app zelf af (audio-element),
+// Spotify via de Spotify-app op deze pc. Sonos zelf kent deze kamer niet.
+const PC_ID = 'pc-local';
+let pcOn = localStorage.getItem('sonos.pcRoom') !== '0';
+const pc = { mode: null, stream: null, now: {}, sp: null, volume: +(localStorage.getItem('sonos.pcVolume') || 60), mute: false, sleepUntil: 0 };
+const pcAudio = new Audio();
+pcAudio.preload = 'none';
+let pcNowTimer = null, pcSpTimer = null, pcSleepTimer = null;
+function withPc(list) {
+  const real = list.filter(g => !g.virtual);
+  return pcOn ? [...real, pcGroup()] : real;
+}
+function pcGroup() {
+  const s = pc.mode === 'spotify' && pc.sp && pc.sp.active && pc.sp.here ? pc.sp : null;
+  const streaming = pc.mode === 'stream' && pc.stream;
+  const playing = streaming ? !pcAudio.paused : !!(s && s.playing);
+  const vol = s ? s.volume : pc.volume;
+  let track = { title: '', artist: '', album: '', art: null, duration: 0, position: 0, number: 0 };
+  if (streaming) {
+    // geen titelinfo in de stream? Dan van een Sonos-kamer die dezelfde zender speelt
+    let n = pc.now;
+    if (!n.title) {
+      const twin = groups.find(g => !g.virtual && g.radio && norm(g.radio.station) === norm(pc.stream.title) && g.track.artist);
+      if (twin) n = { title: twin.track.title, artist: twin.track.artist, album: twin.track.album, art: twin.track.art };
+    }
+    track = { ...track, title: n.title || pc.stream.title, artist: n.artist || '', album: n.album || '', art: n.art || pc.stream.art };
+  }
+  else if (s && s.track) track = { ...track, title: s.track.title, artist: s.track.artist, album: s.track.album, art: s.track.art, duration: s.track.duration, position: s.position };
+  return {
+    id: PC_ID, name: 'Deze pc', virtual: true, coordinator: PC_ID,
+    state: playing ? 'PLAYING' : (pc.mode ? 'PAUSED_PLAYBACK' : 'STOPPED'),
+    source: streaming ? 'radio' : 'music', track,
+    radio: streaming ? { station: pc.stream.title, stationArt: pc.stream.art, cover: !!pc.now.art, trackStart: null, history: [] } : null,
+    empty: !pc.mode, queueActive: false, sleep: pc.sleepUntil ? Math.max(0, Math.round((pc.sleepUntil - Date.now()) / 1000)) : 0,
+    shuffle: !!(s && s.shuffle), repeat: s ? ({ track: 'one', context: 'all' }[s.repeat] || 'none') : 'none',
+    volume: vol, mute: pc.mute,
+    members: [{ uuid: PC_ID, name: 'Deze pc', volume: vol, mute: pc.mute }],
+  };
+}
+function pcRefresh() {
+  groups = withPc(groups);
+  if (groups.length) render();
+}
+function setPcRoom(on) {
+  pcOn = on;
+  localStorage.setItem('sonos.pcRoom', on ? '1' : '0');
+  if (!on) { pcStop(); if (selected === PC_ID) select((groups.find(g => !g.virtual) || {}).id); }
+  pcRefresh();
+}
+function pcStop() {
+  pcAudio.pause();
+  pcAudio.removeAttribute('src');
+  clearInterval(pcNowTimer);
+  if (pc.mode === 'spotify' && pc.sp && pc.sp.here && pc.sp.playing) api('spotify/player', { action: 'pause' }).catch(() => { });
+  pc.mode = null; pc.stream = null; pc.now = {};
+}
+function pcApplyVolume() { pcAudio.volume = pc.mute ? 0 : Math.max(0, Math.min(1, pc.volume / 100)); }
+pcApplyVolume();
+for (const ev of ['playing', 'pause', 'waiting']) pcAudio.addEventListener(ev, pcRefresh);
+pcAudio.addEventListener('error', () => {
+  if (pc.mode !== 'stream' || !pcAudio.getAttribute('src')) return;
+  toast(`${pc.stream ? pc.stream.title : 'Deze zender'} kan niet op deze pc spelen`);
+  pcStop(); pcRefresh();
+});
+async function pcStartStream(r) {
+  if (pc.mode === 'spotify' && pc.sp && pc.sp.here && pc.sp.playing) api('spotify/player', { action: 'pause' }).catch(() => { });
+  clearInterval(pcSpTimer);
+  pc.mode = 'stream'; pc.stream = r; pc.now = {};
+  pcAudio.src = r.url;
+  pcApplyVolume();
+  try { await pcAudio.play(); } catch (e) { if (e.name !== 'AbortError') throw new Error(`${r.title} kan niet op deze pc spelen`); }
+  pcPollNow();
+  clearInterval(pcNowTimer);
+  pcNowTimer = setInterval(pcPollNow, 15000);
+  pcRefresh();
+}
+async function pcPollNow() {
+  if (pc.mode !== 'stream' || !pc.stream) return;
+  const url = pc.stream.url;
+  try {
+    const n = await api(`pc/now?${new URLSearchParams({ url, station: pc.stream.title })}`);
+    if (pc.stream && pc.stream.url === url) { pc.now = n || {}; pcRefresh(); }
+  } catch { }
+}
+async function pcPollSpotify() {
+  try { pc.sp = await api('spotify/player'); } catch { pc.sp = null; }
+  pcRefresh();
+}
+function pcStartSpotifyPoll() {
+  clearInterval(pcSpTimer);
+  pcPollSpotify();
+  pcSpTimer = setInterval(() => { if (pc.mode === 'spotify') pcPollSpotify(); else clearInterval(pcSpTimer); }, 3000);
+}
+// Spotify-app nog niet open? Starten en het even opnieuw proberen.
+async function pcWithSpotifyApp(run) {
+  try { return await run(); } catch (e) {
+    if (e.code !== 'no-device') throw e;
+    if (!(window.sonosApp && window.sonosApp.openSpotify && spotifyApp)) throw e;
+    toast('Spotify wordt geopend…');
+    window.sonosApp.openSpotify('spotify:');
+    for (let i = 0; i < 6; i++) {
+      await new Promise(r => setTimeout(r, 2500));
+      try { return await run(); } catch (e2) { if (e2.code !== 'no-device') throw e2; }
+    }
+    throw e;
+  }
+}
+async function pcPlaySpotify(body) {
+  if (!(sp.status && sp.status.connected)) throw new Error('Koppel eerst Spotify in de instellingen');
+  if (!sp.status.pc) throw new Error('Koppel Spotify opnieuw in de instellingen: er is extra toestemming nodig om op deze pc af te spelen');
+  const r = await pcWithSpotifyApp(() => fetchJson('spotify/pc-play', body));
+  if (body.mode === 'next' || body.mode === 'add') return { count: r.queued || 1 };
+  pcAudio.pause(); pcAudio.removeAttribute('src'); clearInterval(pcNowTimer);
+  pc.mode = 'spotify'; pc.stream = null; pc.now = {};
+  pcStartSpotifyPoll();
+  return { count: (body.tracks && body.tracks.length) || 1 };
+}
+// rechtstreeks naar de server (zonder de pc-omleiding in api())
+async function fetchJson(path, body) {
+  const r = await fetch('/api/' + path, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), { code: j.code });
+  return j;
+}
+async function pcPlayResolved(r) {
+  if (r.kind === 'spotify') return pcPlaySpotify({ kind: r.spotify.kind, id: r.spotify.id, title: r.title });
+  pc.origin = r.origin;
+  return pcStartStream(r);
+}
+const pcOnly = () => { throw new Error('Dit kan alleen op een Sonos-speaker'); };
+async function pcApi(action, body = {}) {
+  const spot = pc.mode === 'spotify';
+  switch (action) {
+    case 'queue': return { items: [], total: 0, error: 'Deze pc heeft geen wachtrij.' };
+    case 'eq': throw new Error('Klank instellen kan alleen bij Sonos-speakers');
+    case 'play':
+      if (spot) { await fetchJson('spotify/player', { action: 'play' }); return pcPollSpotify(); }
+      if (pc.stream) { pcAudio.src = pc.stream.url; await pcAudio.play(); return pcRefresh(); }
+      return;
+    case 'pause':
+      if (spot) { await fetchJson('spotify/player', { action: 'pause' }); return pcPollSpotify(); }
+      // radio: echt stoppen, anders loopt de stream achter als je later weer start
+      pcAudio.pause(); pcAudio.removeAttribute('src'); pcAudio.load(); return pcRefresh();
+    case 'next': case 'previous':
+      if (!spot) return;
+      await fetchJson('spotify/player', { action }); setTimeout(pcPollSpotify, 500); return;
+    case 'seek': if (spot) { await fetchJson('spotify/player', { action: 'seek', value: body.position }); setTimeout(pcPollSpotify, 400); } return;
+    case 'volume':
+      if (spot) { await fetchJson('spotify/player', { action: 'volume', value: body.volume }); return; }
+      pc.volume = body.volume; localStorage.setItem('sonos.pcVolume', pc.volume); pcApplyVolume(); return pcRefresh();
+    case 'mute':
+      pc.mute = !!body.mute; pcApplyVolume();
+      if (spot) await fetchJson('spotify/player', { action: 'volume', value: pc.mute ? 0 : (pc.sp && pc.sp.volume) || 50 });
+      return pcRefresh();
+    case 'playmode':
+      if (!spot) return;
+      if ('shuffle' in body) await fetchJson('spotify/player', { action: 'shuffle', value: body.shuffle });
+      if ('repeat' in body) await fetchJson('spotify/player', { action: 'repeat', value: { one: 'track', all: 'context' }[body.repeat] || 'off' });
+      return pcPollSpotify();
+    case 'sleep':
+      clearTimeout(pcSleepTimer);
+      pc.sleepUntil = body.minutes ? Date.now() + body.minutes * 60000 : 0;
+      if (body.minutes) pcSleepTimer = setTimeout(() => { pc.sleepUntil = 0; pcApi('pause'); }, body.minutes * 60000);
+      return pcRefresh();
+    case 'favorite':
+      if (body.mode && body.mode !== 'replace') pcOnly();
+      return pcPlayResolved(await fetchJson(`pc/resolve?fav=${enc(body.id)}`));
+    case 'recent-play': return pcPlayResolved(await fetchJson(`pc/resolve?recent=${enc(body.id)}`));
+    case 'radio-play': return pcPlayResolved(await fetchJson(`pc/resolve?${new URLSearchParams({ tunein: body.id, title: body.title || '', art: body.art || '' })}`));
+    case 'spotify-play': return pcPlaySpotify(body);
+    default: return pcOnly();
+  }
+}
+// Verder op deze pc / naar Sonos
+async function moveToPc(g) {
+  const b = $('#move-btn');
+  b.disabled = true;
+  try {
+    const r = await pcWithSpotifyApp(() => fetchJson('pc/from-sonos', { group: g.id }));
+    if (r.kind === 'stream') await pcStartStream(r);
+    else { pcAudio.pause(); pcAudio.removeAttribute('src'); pc.mode = 'spotify'; pc.stream = null; pcStartSpotifyPoll(); }
+    if (r.kind === 'stream') pc.origin = r.origin;
+    await api(`group/${enc(g.id)}/pause`, {}).catch(() => { });
+    select(PC_ID);
+    pcRefresh();
+    toast(`Speelt verder op deze pc${r.kind === 'spotify' ? ' (via Spotify)' : ''}`);
+  } catch (e) { toast(e.message); }
+  b.disabled = false;
+}
+function moveToSonos(anchor) {
+  const rooms = groups.filter(x => !x.virtual && !x.error);
+  if (!rooms.length) return toast('Geen Sonos-speakers gevonden');
+  const go = async g => {
+    try {
+      if (pc.mode === 'spotify') await fetchJson('pc/to-sonos', { group: g.id, spotify: true });
+      else if (pc.mode === 'stream' && pc.origin) { await fetchJson('pc/to-sonos', { group: g.id, origin: pc.origin }); pcStop(); }
+      else return toast('Er speelt niets op deze pc');
+      if (pc.mode === 'spotify') { pc.mode = null; clearInterval(pcSpTimer); }
+      select(g.id);
+      pcRefresh();
+      toast(`Speelt verder in ${g.name}`);
+    } catch (e) { toast(e.message); }
+  };
+  if (rooms.length === 1) return go(rooms[0]);
+  openMenu(anchor, rooms.map(g => ({ label: g.name, run: () => go(g) })));
+}
+function renderMoveBtn(g) {
+  const b = $('#move-btn');
+  const canFrom = pcOn && g && !g.virtual && !g.error && !g.empty && ['radio', 'music'].includes(g.source);
+  const canTo = g && g.virtual && pc.mode && (pc.mode === 'spotify' || pc.origin);
+  b.hidden = !(canFrom || canTo);
+  if (b.hidden) return;
+  b.innerHTML = canTo ? `${ICON.next} Naar Sonos` : `${ICON.pc} Verder op deze pc`;
+  b.title = canTo ? 'Laat dit verder spelen op een Sonos-speaker' : 'Stop hier en speel verder op deze pc (radio en Spotify)';
+}
+$('#move-btn').addEventListener('click', e => {
+  e.stopPropagation();
+  const g = currentGroup();
+  if (!g) return;
+  if (g.virtual) moveToSonos($('#move-btn')); else moveToPc(g);
+});
+// uitgang kiezen (luidsprekers, koptelefoon …) voor radio op deze pc
+async function fillPcOutputs() {
+  const sel = $('#pc-out');
+  if (!navigator.mediaDevices || !pcAudio.setSinkId) return;
+  try {
+    const outs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audiooutput' && d.deviceId !== 'default' && d.label);
+    $('#pc-out-row').hidden = !pcOn || !outs.length;
+    const cur = localStorage.getItem('sonos.pcOut') || '';
+    sel.innerHTML = '<option value="">Standaard</option>' + outs.map(d => `<option value="${esc(d.deviceId)}">${esc(d.label)}</option>`).join('');
+    sel.value = outs.some(d => d.deviceId === cur) ? cur : '';
+    if (sel.value) pcAudio.setSinkId(sel.value).catch(() => { });
+  } catch { }
+}
+$('#pc-out').addEventListener('change', e => {
+  localStorage.setItem('sonos.pcOut', e.target.value);
+  pcAudio.setSinkId(e.target.value).catch(err => toast('Kan die uitgang niet gebruiken: ' + err.message));
+});
+fillPcOutputs();
+if (navigator.mediaDevices) navigator.mediaDevices.addEventListener('devicechange', fillPcOutputs);
+document.body.classList.toggle('pc-selected', selected === PC_ID);
+
 // Instellingen die alleen in deze app/browser gelden (ook in de webversie)
 document.querySelectorAll('[data-local]').forEach(el => {
   el.value = localStorage.getItem('sonos.' + el.dataset.local) || el.querySelector('option').value;
@@ -1399,6 +1649,7 @@ if (!window.sonosApp) {
 }
 
 function renderNowActions(g) {
+  renderMoveBtn(g);
   updateVideoSync(g);
   const t = trackInfo(g);
   const lb = $('#lyrics-btn');
@@ -1858,7 +2109,7 @@ function renderArtist(a) {
   albumShown = null;
   // Spotify-knoppen onder de kop
   $('#artist-body .ar-head > div').insertAdjacentHTML('beforeend', `<div class="ar-sp">
-      ${spReady() ? `<button type="button" class="btn-primary small" data-sp-artist-play>${ICON.play} Afspelen op Sonos</button>` : ''}
+      ${spReady() ? `<button type="button" class="btn-primary small" data-sp-artist-play>${ICON.play} Afspelen op ${playWhere()}</button>` : ''}
       <button type="button" class="btn-secondary small sp-btn" data-spotify-artist>${ICON.spotify} ${spotifyApp ? 'Openen in Spotify' : 'Spotify (web)'}</button></div>`);
   // populaire nummers: aanklikken = afspelen (met Spotify-koppeling), ⋯ = opties
   $('#artist-body').querySelectorAll('.ar-top [data-top]').forEach(row => {
@@ -1996,7 +2247,7 @@ function renderAlbum(a, askedArtist) {
         <div class="ar-facts">${esc(facts)}</div>
         ${a.label ? `<div class="ar-facts">${esc(a.label)}${a.released ? ' · ' + esc(nlDate(a.released)) : ''}</div>` : ''}
         ${a.genres.length ? `<div class="ar-tags">${a.genres.map(x => `<span class="ar-tag">${esc(x)}</span>`).join('')}</div>` : ''}
-        <div class="ar-sp">${spReady() && a.spotifyId ? `<button type="button" class="btn-primary small" data-sp-album-play>${ICON.play} Album afspelen op Sonos</button>` : ''}${spBtn}</div>
+        <div class="ar-sp">${spReady() && a.spotifyId ? `<button type="button" class="btn-primary small" data-sp-album-play>${ICON.play} Album afspelen op ${playWhere()}</button>` : ''}${spBtn}</div>
       </div>
     </div>
     <div class="ar-sec"><h3>Nummers</h3><div class="al-tracks">${a.tracks.map((t, i) => `
@@ -2018,7 +2269,8 @@ function artistMenu(anchor, name, spotifyId) {
   ]);
 }
 // afspeelopties zodra Spotify gekoppeld is (en Sonos het Spotify-account kent)
-const spReady = () => sp.status && sp.status.connected && sp.status.sonos;
+const spReady = () => !!(sp.status && sp.status.connected && (selected === 'pc-local' ? sp.status.pc : sp.status.sonos));
+const playWhere = () => (selected === 'pc-local' ? 'deze pc' : 'Sonos');
 function spPlay(body, mode, done) {
   if (!selected) return;
   return api(`group/${enc(selected)}/spotify-play`, { ...body, mode })
@@ -2031,7 +2283,7 @@ function spotifyActions(kind, s) {
   if (kind === 'track') {
     const body = s.spotifyId ? { kind: 'track', id: s.spotifyId, title: s.title } : { kind: 'find', artist: s.artist, title: s.title };
     return [
-      { label: 'Afspelen op Sonos', run: () => spPlay(body, 'now') },
+      { label: `Afspelen op ${playWhere()}`, run: () => spPlay(body, 'now') },
       { label: 'Als volgende afspelen', run: () => spPlay(body, 'next') },
       { label: 'Achteraan de wachtrij', run: () => spPlay(body, 'add') },
       '-',
@@ -2078,7 +2330,7 @@ function renderSpotify() {
   if (list.error) { el.insertAdjacentHTML('beforeend', `<p class="muted">${esc(list.error)}</p>`); return; }
   if (!list.length) { el.insertAdjacentHTML('beforeend', '<p class="muted">Hier staat nog niets.</p>'); return; }
   const tracks = list[0].kind === 'track';
-  const playAll = tracks && s.sonos ? `<div class="sp-bar"><button type="button" class="btn-primary small" data-sp-all>${ICON.play} Alles afspelen</button><span class="muted">${list.length} nummers</span></div>` : '';
+  const playAll = tracks && spReady() ? `<div class="sp-bar"><button type="button" class="btn-primary small" data-sp-all>${ICON.play} Alles afspelen</button><span class="muted">${list.length} nummers</span></div>` : '';
   el.insertAdjacentHTML('beforeend', playAll + (tracks
     ? `<div class="sp-tracks">${list.map((t, i) => `<div class="li clickable sp-track" role="button" tabindex="0" data-sp="${i}" title="${s.sonos ? `Afspelen: ${esc(t.title)} (daarna de rest van de lijst)` : 'Opties'}"><div class="li-art">${t.art ? `<img src="${esc(t.art)}" alt="" loading="lazy">` : ICON.note}<span class="sp-play">${ICON.play}</span></div><div class="li-text"><div class="li-title">${esc(t.title)}</div><div class="li-sub">${esc(t.artist)}${t.album ? ' · ' + esc(t.album) : ''}</div></div>
         <button class="icon-btn small sp-more" type="button" data-sp-more="${i}" aria-label="Meer opties voor ${esc(t.title)}">${ICON.more}</button></div>`).join('')}</div>`
@@ -2353,7 +2605,7 @@ function recurrenceFromDays(d) {
 }
 let alarmEditing = null;
 function allRooms() {
-  return groups.flatMap(g => g.members).sort((a, b) => a.name.localeCompare(b.name));
+  return groups.filter(g => !g.virtual).flatMap(g => g.members).sort((a, b) => a.name.localeCompare(b.name));
 }
 async function openAlarm(a) {
   alarmEditing = a ? a.id : null;

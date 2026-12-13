@@ -977,7 +977,7 @@ function savePrefs(body) {
 // Afspelen gaat niet via Spotify Connect maar via het Spotify-account dat al in Sonos zit:
 // we geven de speaker een x-sonos-spotify-adres, net als de Sonos-app doet.
 const spotifyFile = () => path.join(dataDir, 'spotify.json');
-const SPOTIFY_SCOPES = 'playlist-read-private playlist-read-collaborative user-library-read user-follow-read user-top-read';
+const SPOTIFY_SCOPES = 'playlist-read-private playlist-read-collaborative user-library-read user-follow-read user-top-read user-read-playback-state user-modify-playback-state';
 const spotifyPending = new Map(); // state -> { verifier, redirect, at }
 let spotifyTok = null;
 function spotifyClientId() { return (loadPrefs().spotifyClientId || '').trim(); }
@@ -1024,7 +1024,7 @@ async function spotifyCallback(q) {
   spotifyPending.delete(q.get('state'));
   if (q.get('error')) throw new Error(q.get('error') === 'access_denied' ? 'Je hebt geen toestemming gegeven.' : 'Spotify: ' + q.get('error'));
   const j = await spotifyToken({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: p.redirect, code_verifier: p.verifier });
-  saveSpotifyTok({ access: j.access_token, refresh: j.refresh_token, expires: Date.now() + (j.expires_in - 60) * 1000 });
+  saveSpotifyTok({ access: j.access_token, refresh: j.refresh_token, scope: j.scope || '', expires: Date.now() + (j.expires_in - 60) * 1000 });
   const me = await spotifyApi('/me').catch(() => null);
   if (me) saveSpotifyTok({ ...spotifyTok, user: me.display_name || me.id });
   broadcast('spotify', '{}');
@@ -1054,7 +1054,7 @@ const spTrack = t => t && t.id ? { kind: 'track', id: t.id, title: t.name, artis
 async function spotifyStatus() {
   const t = loadSpotifyTok();
   const acc = await sonosSpotifyAccount().catch(() => null);
-  return { configured: !!spotifyClientId(), connected: !!(t && spotifyClientId()), user: t && t.user || '', sonos: !!acc };
+  return { configured: !!spotifyClientId(), connected: !!(t && spotifyClientId()), user: t && t.user || '', sonos: !!acc, pc: !!(t && /user-modify-playback-state/.test(t.scope || '')) };
 }
 async function spotifyLibrary(type) {
   if (type === 'playlists') {
@@ -1193,6 +1193,212 @@ async function spotifyPlay(g, body) {
     await soap(ip, 'AVTransport', 'AddURIToQueue', { ...I, EnqueuedURI: x.uri, EnqueuedURIMetaData: x.meta, DesiredFirstTrackNumberEnqueued: pos ? pos++ : 0, EnqueueAsNext: 0 }, SLOW);
   }
   return { ok: true, count: items.length };
+}
+
+// ---------------------------------------------------------------- Deze pc
+// De pc als extra "kamer" in de app: radio speelt de app zelf af, Spotify via de Spotify-app op deze pc
+// (Spotify Connect). Hier: streamadressen opzoeken, 'nu op de radio' lezen en Spotify bedienen.
+async function spotifyReq(method, p, body) {
+  const r = await fetch('https://api.spotify.com/v1' + p, {
+    method, headers: { Authorization: 'Bearer ' + await spotifyAccess(), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(10000),
+  });
+  if (r.status === 204 || r.status === 202) return null;
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 403) throw Object.assign(new Error(/premium/i.test(JSON.stringify(j)) ? 'Afspelen via Spotify vraagt Spotify Premium' : 'Spotify weigert dit. Koppel Spotify opnieuw in de instellingen (er is extra toestemming nodig om af te spelen).'), { status: 403 });
+  if (r.status === 404) throw Object.assign(new Error('De Spotify-app op deze pc is niet actief. Open Spotify en probeer het opnieuw.'), { status: 409, code: 'no-device' });
+  if (!r.ok) throw Object.assign(new Error('Spotify: ' + ((j.error && j.error.message) || r.status)), { status: 502 });
+  return j;
+}
+async function spotifyPcDevice() {
+  const j = await spotifyReq('GET', '/me/player/devices');
+  const host = norm(require('os').hostname());
+  const comps = (j && j.devices || []).filter(d => d.type === 'Computer' && !d.is_restricted);
+  return comps.find(d => norm(d.name) === host) || comps.find(d => d.is_active) || comps[0] || null;
+}
+async function spotifyPcPlay(body, positionMs = 0) {
+  const dev = await spotifyPcDevice();
+  if (!dev) throw Object.assign(new Error('Open de Spotify-app op deze pc; die speelt de muziek af.'), { status: 409, code: 'no-device' });
+  let uris = null, context = null;
+  if (body.kind === 'track' && body.id) uris = [`spotify:track:${body.id}`];
+  else if ((body.kind === 'playlist' || body.kind === 'album') && body.id) context = `spotify:${body.kind}:${body.id}`;
+  else if (body.kind === 'tracks' && Array.isArray(body.tracks)) uris = body.tracks.slice(0, 100).filter(t => t && t.id).map(t => `spotify:track:${t.id}`);
+  else if (body.kind === 'liked') uris = (await spotifyLibrary('liked')).map(t => `spotify:track:${t.id}`);
+  else if (body.kind === 'artist') uris = (await spotifyArtistTracks(body.title, body.id)).tracks.map(t => `spotify:track:${t.id}`);
+  else if (body.kind === 'find') {
+    const t = await spotifyFindTrack(body.artist, body.title);
+    if (!t) throw Object.assign(new Error('Niet gevonden op Spotify'), { status: 404 });
+    uris = [`spotify:track:${t.id}`];
+  }
+  if (!uris && !context) throw Object.assign(new Error('Niets om af te spelen'), { status: 400 });
+  if ((body.mode === 'next' || body.mode === 'add') && uris) {
+    for (const u of uris.slice(0, 20)) await spotifyReq('POST', `/me/player/queue?device_id=${dev.id}&uri=${encodeURIComponent(u)}`);
+    return { ok: true, queued: uris.length };
+  }
+  await spotifyReq('PUT', `/me/player/play?device_id=${dev.id}`, { ...(uris ? { uris } : { context_uri: context }), position_ms: Math.max(0, Math.round(positionMs)) });
+  return { ok: true, device: dev.name };
+}
+async function spotifyPcState() {
+  const j = await spotifyReq('GET', '/me/player?additional_types=track');
+  if (!j || !j.device) return { active: false };
+  const dev = await spotifyPcDevice().catch(() => null);
+  return {
+    active: true, here: !!(dev && dev.id === j.device.id), device: j.device.name, playing: !!j.is_playing,
+    position: Math.round((j.progress_ms || 0) / 1000), volume: j.device.volume_percent, shuffle: !!j.shuffle_state, repeat: j.repeat_state,
+    track: spTrack(j.item), context: j.context ? j.context.uri : null,
+  };
+}
+async function spotifyPcAction(b) {
+  const v = +b.value || 0;
+  switch (b.action) {
+    case 'play': return spotifyReq('PUT', '/me/player/play');
+    case 'pause': return spotifyReq('PUT', '/me/player/pause');
+    case 'next': return spotifyReq('POST', '/me/player/next');
+    case 'previous': return spotifyReq('POST', '/me/player/previous');
+    case 'volume': return spotifyReq('PUT', `/me/player/volume?volume_percent=${clamp(v)}`);
+    case 'seek': return spotifyReq('PUT', `/me/player/seek?position_ms=${Math.max(0, Math.round(v * 1000))}`);
+    case 'shuffle': return spotifyReq('PUT', `/me/player/shuffle?state=${b.value ? 'true' : 'false'}`);
+    case 'repeat': return spotifyReq('PUT', `/me/player/repeat?state=${['track', 'context'].includes(b.value) ? b.value : 'off'}`);
+    default: throw Object.assign(new Error('Onbekende actie'), { status: 400 });
+  }
+}
+// Sonos-adres -> iets wat de pc kan afspelen
+function spotifyOfUri(uri) {
+  const m = /spotify(?:%3a|:)(track|playlist|album)(?:%3a|:)([A-Za-z0-9]+)/i.exec(uri || '');
+  return m ? { kind: m[1].toLowerCase(), id: m[2] } : null;
+}
+function streamOfUri(uri) {
+  let m = /^(?:x-rincon-mp3radio|aac):\/\/(.+)$/i.exec(uri || '');
+  if (m) return /^https?:\/\//i.test(m[1]) ? m[1] : 'http://' + m[1];
+  if (/^https?:\/\//i.test(uri || '')) return uri;
+  m = /^x-sonosapi-stream:(s\d+)\?.*sid=254\b/i.exec(uri || '');
+  if (m) return { tunein: m[1] };
+  return null;
+}
+async function pcStreamFor(uri, title) {
+  let s = streamOfUri(uri);
+  if (s && s.tunein) s = await radioStream(s.tunein);
+  if (s && !/\.m3u8(\?|$)/i.test(s)) return { url: s };
+  // anders (bijv. zenders via een eigen radiodienst): dezelfde zender bij TuneIn zoeken op naam
+  const list = await searchRadio(title);
+  const hit = list.find(x => norm(x.title) === norm(title)) || list.find(x => norm(x.title).startsWith(norm(title))) || list[0];
+  if (!hit) throw Object.assign(new Error(`Kon geen stream van ${title} vinden om op de pc af te spelen`), { status: 404 });
+  return { url: await radioStream(hit.id), art: hit.art };
+}
+async function pcResolve(q) {
+  let uri = '', title = '', art = null, origin = null;
+  if (q.fav) {
+    if (!favCache.length) await loadFavorites();
+    const f = favCache.find(x => x.id === q.fav);
+    if (!f) throw Object.assign(new Error('Favoriet niet gevonden'), { status: 404 });
+    uri = f.uri; title = f.title; art = f.art; origin = { fav: f.id };
+  } else if (q.recent) {
+    const r = loadListen().recent.find(x => x.id === q.recent);
+    if (!r) throw Object.assign(new Error('Niet meer gevonden in de geschiedenis'), { status: 404 });
+    uri = r.uri; title = r.title; art = r.art; origin = { recent: r.id };
+  } else if (q.tunein) {
+    const st = radioCache.get(q.tunein) || { id: q.tunein, title: q.title || 'Radio', art: q.art || null };
+    return { kind: 'stream', url: await radioStream(st.id), title: st.title, art: st.art, origin: { radio: { id: st.id, title: st.title, art: st.art } } };
+  } else throw Object.assign(new Error('Niets om af te spelen'), { status: 400 });
+  const sp = spotifyOfUri(uri);
+  if (sp) return { kind: 'spotify', spotify: sp, title, art, origin };
+  if (!STREAM_RE.test(uri) && !/^https?:/i.test(uri)) throw Object.assign(new Error('Dit kan alleen op een Sonos-speaker spelen'), { status: 400 });
+  const s = await pcStreamFor(uri, title);
+  return { kind: 'stream', url: s.url, title, art: art || s.art || null, origin };
+}
+// Wat er nu op een Sonos-kamer speelt, verder laten gaan op de pc
+async function pcFromSonos(groupId) {
+  const g = await getGroup(groupId);
+  const ip = g.coordinator.ip;
+  const I = { InstanceID: 0 };
+  const [mi, pi] = await Promise.all([soap(ip, 'AVTransport', 'GetMediaInfo', I), soap(ip, 'AVTransport', 'GetPositionInfo', I)]);
+  const mediaUri = decode(tag(mi, 'CurrentURI')) || '';
+  const mediaMeta = decode(tag(mi, 'CurrentURIMetaData')) || '';
+  const trackUri = decode(tag(pi, 'TrackURI')) || '';
+  const sp = spotifyOfUri(trackUri);
+  if (sp && sp.kind === 'track') {
+    // dit nummer plus de Spotify-nummers die er in de wachtrij na komen
+    const ids = [sp.id];
+    if (mediaUri.startsWith('x-rincon-queue:')) {
+      const nr = +tag(pi, 'Track') || 1;
+      const r = await soap(ip, 'ContentDirectory', 'Browse', { ObjectID: 'Q:0', BrowseFlag: 'BrowseDirectChildren', Filter: '*', StartingIndex: nr, RequestedCount: 60, SortCriteria: '' }).catch(() => null);
+      const didl = r ? decode(tag(r, 'Result')) || '' : '';
+      for (const it of didl.matchAll(/<item\s[^>]*>([\s\S]*?)<\/item>/g)) {
+        const x = spotifyOfUri(decode(tag(it[1], 'res')) || '');
+        if (x && x.kind === 'track') ids.push(x.id);
+      }
+    }
+    await spotifyPcPlay({ kind: 'tracks', tracks: ids.slice(0, 60).map(id => ({ id })) }, toSec(tag(pi, 'RelTime')) * 1000);
+    return { kind: 'spotify' };
+  }
+  if (STREAM_RE.test(mediaUri)) {
+    const station = decode(tag(mediaMeta, 'title')) || '';
+    const s = await pcStreamFor(mediaUri, station);
+    return { kind: 'stream', url: s.url, title: station || 'Radio', art: absArt(decode(tag(mediaMeta, 'albumArtURI')), ip) || s.art || null, origin: { uri: mediaUri, meta: mediaMeta } };
+  }
+  throw Object.assign(new Error('Alleen radio en Spotify kunnen mee naar de pc'), { status: 400 });
+}
+// En weer terug naar een Sonos-kamer
+async function pcToSonos(b) {
+  const g = await getGroup(b.group);
+  if (b.spotify) {
+    const st = await spotifyPcState();
+    if (!st.active || !st.track) throw Object.assign(new Error('Er speelt niets in Spotify'), { status: 400 });
+    await spotifyPlay(g, { kind: 'track', id: st.track.id, title: st.track.title, mode: 'replace' });
+    if (st.position > 3) await soap(g.coordinator.ip, 'AVTransport', 'Seek', { InstanceID: 0, Unit: 'REL_TIME', Target: toHms(st.position) }).catch(() => { });
+    await spotifyReq('PUT', '/me/player/pause').catch(() => { });
+    return { ok: true };
+  }
+  const o = b.origin || {};
+  if (o.fav) return playFavorite(g, o.fav);
+  if (o.recent) return playRecent(g, o.recent);
+  if (o.radio) return playRadio(g, o.radio);
+  if (o.uri) return playUri(g, o.uri, o.meta || '');
+  throw Object.assign(new Error('Weet niet wat er moet spelen'), { status: 400 });
+}
+// 'Nu op de radio' uit de stream zelf (ICY-metadata)
+const icyCache = new Map();
+function icyNow(url, hops = 0) {
+  const hit = icyCache.get(url);
+  if (hit && Date.now() - hit.at < 12000) return Promise.resolve(hit.value);
+  return new Promise(resolve => {
+    let done = false;
+    const finish = v => { if (done) return; done = true; icyCache.set(url, { at: Date.now(), value: v }); if (icyCache.size > 50) icyCache.delete(icyCache.keys().next().value); resolve(v); };
+    let req;
+    try {
+      const mod = url.startsWith('https:') ? require('https') : require('http');
+      req = mod.get(url, { headers: { 'Icy-MetaData': '1', 'User-Agent': 'SonosControl/1.0' }, timeout: 8000 }, res => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && hops < 3) {
+          res.destroy(); done = true;
+          return icyNow(new URL(res.headers.location, url).toString(), hops + 1).then(resolve);
+        }
+        const metaint = +res.headers['icy-metaint'];
+        if (!metaint) { res.destroy(); return finish(null); }
+        let buf = Buffer.alloc(0);
+        res.on('data', chunk => {
+          buf = Buffer.concat([buf, chunk]);
+          if (buf.length <= metaint) return;
+          const len = buf[metaint] * 16;
+          if (buf.length < metaint + 1 + len) return;
+          const meta = buf.slice(metaint + 1, metaint + 1 + len).toString('utf8');
+          res.destroy();
+          const m = /StreamTitle='(.*?)';/.exec(meta);
+          const raw = m ? m[1].trim() : '';
+          const i = raw.indexOf(' - ');
+          finish(raw ? (i > 0 ? { artist: raw.slice(0, i).trim(), title: raw.slice(i + 3).trim() } : { artist: '', title: raw }) : null);
+        });
+        res.on('error', () => finish(null));
+      });
+      req.on('timeout', () => { req.destroy(); finish(null); });
+      req.on('error', () => finish(null));
+    } catch { finish(null); }
+  });
+}
+async function pcNowPlaying(url, station) {
+  const n = await icyNow(url);
+  if (!n || !n.title || norm(n.title) === norm(station || '')) return { artist: '', title: '' };
+  const song = n.artist ? songCover(n.artist, n.title) : null;
+  return { artist: song && norm(song.artist) === norm(n.artist) ? song.artist : n.artist, title: song && norm(song.title) === norm(n.title) ? song.title : n.title, album: song ? song.album : '', art: song ? song.art : null };
 }
 
 // ---------------------------------------------------------------- Albuminfo
@@ -2097,6 +2303,20 @@ async function handleApi(req, res, url) {
     if (req.method === 'GET' && parts[0] === 'artist') {
       return send(res, 200, await artistInfo(url.searchParams.get('name')));
     }
+    if (parts[0] === 'pc') {
+      if (req.method === 'GET' && parts[1] === 'resolve') return send(res, 200, await pcResolve(Object.fromEntries(url.searchParams)));
+      if (req.method === 'GET' && parts[1] === 'now') return send(res, 200, await pcNowPlaying(url.searchParams.get('url'), url.searchParams.get('station')));
+      if (req.method === 'POST' && parts[1] === 'from-sonos') return send(res, 200, await pcFromSonos((await readBody(req)).group));
+      if (req.method === 'POST' && parts[1] === 'to-sonos') return send(res, 200, (await pcToSonos(await readBody(req))) || { ok: true });
+    }
+    if (parts[0] === 'spotify' && parts[1] === 'player') {
+      if (req.method === 'GET') return send(res, 200, await spotifyPcState());
+      return send(res, 200, (await spotifyPcAction(await readBody(req))) || { ok: true });
+    }
+    if (req.method === 'POST' && parts[0] === 'spotify' && parts[1] === 'pc-play') {
+      const b = await readBody(req);
+      return send(res, 200, await spotifyPcPlay(b, b.position || 0));
+    }
     if (parts[0] === 'spotify') {
       if (req.method === 'GET' && parts[1] === 'status') return send(res, 200, await spotifyStatus());
       if (req.method === 'GET' && parts[1] === 'login') {
@@ -2207,7 +2427,7 @@ async function handleApi(req, res, url) {
     }
     send(res, 404, { error: 'Niet gevonden' });
   } catch (e) {
-    send(res, e.status || 502, { error: e.message });
+    send(res, e.status || 502, { error: e.message, ...(e.code ? { code: e.code } : {}) });
   }
 }
 
