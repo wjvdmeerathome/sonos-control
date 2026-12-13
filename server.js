@@ -329,7 +329,9 @@ async function groupState(g) {
         album = '';
       }
       noteRadioTrack(g.id, radioExtra.name, artist, title, song);
-      radioInfo = { station: radioExtra.name, stationArt: radioExtra.art, cover: !!song, history: (radioHistory.get(g.id) || []).slice(1) };
+      const hist = radioHistory.get(g.id) || [];
+      const nowItem = hist[0] && norm(hist[0].title) === norm(title) ? hist[0] : null;
+      radioInfo = { station: radioExtra.name, stationArt: radioExtra.art, cover: !!song, trackStart: nowItem ? nowItem.start : null, history: hist.slice(1).map(({ start, ...x }) => x) };
     }
 
     const pm = PLAYMODES[tag(ts, 'PlayMode')] || [false, 'none'];
@@ -394,15 +396,19 @@ async function findSongCover(artist, title) {
   };
 }
 const radioHistory = new Map(); // groep -> laatste nummers, nieuwste eerst
+const radioSawGap = new Map(); // groep -> zender zonder nummerinfo gezien (reclame/nieuws), dus het volgende begin is bekend
 function noteRadioTrack(groupId, station, artist, title, song) {
-  if (!title || title === station) return;
+  if (!title || title === station) { radioSawGap.set(groupId, true); return; }
   const list = radioHistory.get(groupId) || [];
   const top = list[0];
   if (top && top.station === station && norm(top.title) === norm(title) && norm(top.artist) === norm(artist)) {
     if (song && !top.art) top.art = song.thumb || song.art;
     return;
   }
-  list.unshift({ station, artist, title, art: song ? song.thumb || song.art : null, at: Date.now() });
+  // begintijd alleen als we de wissel zelf hebben gezien (anders zaten we al midden in het nummer)
+  const sawChange = !!(top && top.station === station) || !!radioSawGap.get(groupId);
+  radioSawGap.delete(groupId);
+  list.unshift({ station, artist, title, art: song ? song.thumb || song.art : null, at: Date.now(), start: sawChange ? Date.now() : null });
   radioHistory.set(groupId, list.filter(x => x.station === station).slice(0, 11));
 }
 

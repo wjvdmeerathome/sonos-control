@@ -118,7 +118,8 @@ let miniLyricsKey = null;
 const lyricsWanted = () => localStorage.getItem('sonos.lyricsMini') === '1';
 async function loadMiniLyrics(g) {
   const t = (g && g.track) || {};
-  const ok = lyricsWanted() && g && !g.empty && g.source === 'music' && t.title && t.artist && t.duration;
+  const radioStart = g && g.source === 'radio' && g.radio && g.radio.trackStart;
+  const ok = lyricsWanted() && g && !g.empty && t.title && t.artist && ((g.source === 'music' && t.duration) || radioStart);
   const key = ok ? `${t.artist}|${t.title}` : '';
   if (key === miniLyricsKey) return;
   miniLyricsKey = key;
@@ -134,7 +135,10 @@ function showSub() {
   const el = $('#sub');
   let line = '';
   if (miniLyrics && lyricsWanted()) {
-    const pos = prog.pos + (prog.playing ? (Date.now() - prog.at) / 1000 : 0);
+    // radio: geschat vanaf het begin van het nummer (zelfde bijstelling als in het hoofdvenster)
+    const rs = group && group.source === 'radio' && group.radio && group.radio.trackStart;
+    const off = rs ? +(localStorage.getItem('sonos.radioLyricsOffset') || 0) : 0;
+    const pos = rs ? (Date.now() - rs) / 1000 + off : prog.pos + (prog.playing ? (Date.now() - prog.at) / 1000 : 0);
     for (const l of miniLyrics) { if (l.t <= pos + 0.25) line = l.text; else break; }
   }
   const text = line || subText;

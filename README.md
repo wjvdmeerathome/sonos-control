@@ -20,7 +20,7 @@ The interface is in Dutch.
 - Sleep timer (15 minutes to 1.5 hours)
 - Sound settings per speaker: bass, treble, loudness, plus night mode and speech enhancement on soundbars
 - Alarms: create, edit, delete and switch Sonos alarms on or off
-- **Lyrics** for the current track (via [LRCLIB](https://lrclib.net)), scrolling along with the music when timed lyrics are available; click a line to jump there; the current line stays centred. Choose how to show them: below the player, over the album art, full screen, and/or the current line in the mini player
+- **Lyrics** for the current track (via [LRCLIB](https://lrclib.net)), scrolling along with the music when timed lyrics are available; click a line to jump there; the current line stays centred. On radio the position is estimated from when the song started (click the line you hear to correct it); when lyrics can't follow along, the app says so. Choose how to show them: below the player, over the album art, full screen, and/or the current line in the mini player
 - **Music videos in the app**: the official clip (found via Wikidata, or via the YouTube Data API with your own free key) plays muted alongside Sonos and pauses when Sonos pauses. No clip found? Search YouTube in a separate, muted window
 - **Artist info**: click the artist name for a photo, biography (Wikipedia), members, genres, popular tracks, similar artists, links and concerts. Upcoming concerts appear in the app with your own free Ticketmaster key; otherwise there are links to Songkick, Bandsintown and Ticketmaster
 - **PC audio to Sonos**: play everything you hear on the PC on a Sonos room (about 2 seconds delay, so not for video)

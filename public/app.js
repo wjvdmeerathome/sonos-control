@@ -455,7 +455,7 @@ function tick() {
   $('#sleep').classList.toggle('on', !!left);
   $('#sleep').title = left ? `Slaaptimer: stopt over ${fmt(left)}` : 'Slaaptimer';
   $('#sleep-off').hidden = !left;
-  lyricsTick(pos);
+  lyricsTick();
 }
 setInterval(tick, 500);
 
@@ -1044,12 +1044,32 @@ function applyLyricsVisibility() {
   document.body.classList.toggle('no-scroll', lyricsOn && lyricsMode === 'full');
 }
 
+// Hoe ver het nummer is. Bij radio weet Sonos dat niet; als de app het nummer heeft zien beginnen, schatten we
+// het vanaf dat moment. Klik op de regel die je hoort om de schatting bij te stellen.
+let radioLyricsOffset = 0;
+function lyricsTiming(g) {
+  if (g && g.track && g.track.duration) return { mode: 'sonos' };
+  if (g && g.source === 'radio' && g.radio && g.radio.trackStart) return { mode: 'radio', start: g.radio.trackStart };
+  if (g && g.source === 'radio') return { mode: 'none', reason: 'radio' };
+  return { mode: 'none', reason: 'live' };
+}
+function lyricsPos() {
+  const tm = lyricsTiming(currentGroup());
+  if (tm.mode === 'radio') return (Date.now() - tm.start) / 1000 + radioLyricsOffset;
+  return prog.pos + (prog.playing ? (Date.now() - prog.at) / 1000 : 0);
+}
+function lyricsNote(text) {
+  return `<div class="lyrics-note">${ICON.info || ''}<span>${text}</span></div>`;
+}
+
 async function loadLyrics(g) {
   const t = trackInfo(g);
   const key = t ? `${t.artist}|${t.title}` : '';
   if (key === lyricsKey) return;
   lyricsKey = key;
   lyricsLine = -1;
+  radioLyricsOffset = 0;
+  localStorage.removeItem('sonos.radioLyricsOffset');
   if (!t) { lyrics = { none: true }; renderLyrics(); return; }
   lyrics = { loading: true };
   renderLyrics();
@@ -1070,8 +1090,9 @@ function renderLyrics() {
   const base = el.id === 'art-lyrics' ? 'lyrics art-lyrics' : el.id === 'full-lyrics' ? 'lyrics full-lyrics' : 'lyrics';
   const g = currentGroup();
   const t = trackInfo(g);
-  const live = !g || !g.track || !g.track.duration; // radio: geen positie, dus niet meelopen
+  const tm = lyricsTiming(g);
   $('#lyrics-sub').textContent = t ? `${t.title} — ${t.artist}` : '';
+  lyricsTimingSig = tm.mode;
   el.className = base;
   lyricsLine = -1;
   const msg = m => { el.innerHTML = `<p class="muted">${m}</p>`; };
@@ -1080,20 +1101,33 @@ function renderLyrics() {
   if (lyrics.error) return msg(`Songtekst ophalen mislukt: ${esc(lyrics.error)}`);
   if (!lyrics.found) return msg('Geen songtekst gevonden voor dit nummer.');
   if (lyrics.instrumental) return msg('Instrumentaal nummer.');
-  if (lyrics.synced && lyrics.synced.length && !live) {
+  const hasTimes = !!(lyrics.synced && lyrics.synced.length);
+  if (hasTimes && tm.mode !== 'none') {
     el.classList.add('synced');
-    el.innerHTML = lyrics.synced.map((l, i) => (l.text ? `<div class="ln" data-i="${i}" data-t="${l.t}">${esc(l.text)}</div>` : `<div class="ln gap" data-i="${i}"></div>`)).join('');
-    el.scrollTop = 0;
-    lyricsTick(prog.pos + (prog.playing ? (Date.now() - prog.at) / 1000 : 0));
+    const note = tm.mode === 'radio' ? lyricsNote('Radio: het meescrollen is geschat vanaf het begin van het nummer. Loopt het niet gelijk? Klik op de regel die je nu hoort.') : '';
+    el.innerHTML = note + lyrics.synced.map((l, i) => (l.text ? `<div class="ln" data-i="${i}" data-t="${l.t}">${esc(l.text)}</div>` : `<div class="ln gap" data-i="${i}"></div>`)).join('');
+    el.scrollTo({ top: 0, behavior: 'instant' });
+    lyricsTick();
   } else {
     el.classList.add('plain');
-    el.innerHTML = String(lyrics.plain || '').split('\n').map(l => (l.trim() ? `<div class="ln">${esc(l)}</div>` : '<div class="ln gap"></div>')).join('');
-    el.scrollTop = 0;
+    const why = !hasTimes
+      ? 'Scrolt niet automatisch mee: voor dit nummer zijn geen tijden per regel bekend.'
+      : tm.reason === 'radio'
+        ? 'Scrolt niet automatisch mee: bij radio weet Sonos niet hoe ver het nummer is, en de app zag dit nummer niet beginnen. Vanaf het volgende nummer scrolt het wel mee.'
+        : 'Scrolt niet automatisch mee: Sonos geeft voor deze bron geen positie in het nummer door.';
+    el.innerHTML = lyricsNote(why) + String(lyrics.plain || (hasTimes ? lyrics.synced.map(l => l.text).join('\n') : '')).split('\n').map(l => (l.trim() ? `<div class="ln">${esc(l)}</div>` : '<div class="ln gap"></div>')).join('');
+    el.scrollTo({ top: 0, behavior: 'instant' });
   }
+  $('#lyrics-sub').textContent += el.classList.contains('plain') ? ' · scrolt niet mee' : tm.mode === 'radio' ? ' · geschat' : '';
 }
 
-function lyricsTick(pos) {
+let lyricsTimingSig = '';
+function lyricsTick() {
   if (!lyricsOn || !lyrics || !lyrics.synced) return;
+  // radio: zodra het begin van het nummer bekend wordt, alsnog meescrollen (en andersom)
+  const sig = lyricsTiming(currentGroup()).mode;
+  if (sig !== lyricsTimingSig && lyrics.found) { renderLyrics(); return; }
+  const pos = lyricsPos();
   const el = lyricsEl();
   if (!el.classList.contains('synced')) return;
   const L = lyrics.synced;
@@ -1183,6 +1217,15 @@ for (const id of ['#lyrics', '#art-lyrics', '#full-lyrics']) {
     if (!ln || !el.classList.contains('synced')) return;
     const t = Math.max(0, Math.floor(+ln.dataset.t));
     lyricsUserScroll = 0;
+    const tm = lyricsTiming(currentGroup());
+    if (tm.mode === 'radio') {
+      // radio kan niet verspringen: de schatting bijstellen zodat deze regel nu de huidige is
+      radioLyricsOffset = +ln.dataset.t + 0.3 - (Date.now() - tm.start) / 1000;
+      localStorage.setItem('sonos.radioLyricsOffset', String(radioLyricsOffset));
+      lyricsLine = -2;
+      lyricsTick();
+      return;
+    }
     prog = { ...prog, pos: t, at: Date.now() };
     act(`group/${enc(selected)}/seek`, { position: t });
     seekVideo(t + videoOffset());
