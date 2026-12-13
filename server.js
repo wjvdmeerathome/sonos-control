@@ -1430,6 +1430,8 @@ async function albumInfo(artist, album) {
         tracks: ((a.tracks && a.tracks.data) || []).map(t => ({ title: t.title_short || t.title, artist: t.artist ? t.artist.name : '', duration: t.duration })),
         deezer: a.link || '',
       };
+      // bij een single: op welke echte albums staat dit nummer ook?
+      if (['single', 'ep'].includes(info.type) && info.tracks.length && info.tracks.length <= 4) info.alsoOn = await deezerAlsoOn(info).catch(() => []);
     }
     albumCache.set(key, { at: Date.now(), value: info });
     if (albumCache.size > 200) albumCache.delete(albumCache.keys().next().value);
@@ -1446,7 +1448,48 @@ async function albumInfo(artist, album) {
       if (m) spotifyId = m.id;
     } catch { }
   }
-  return { ...info, spotifyId };
+  let alsoOn = info.alsoOn || [];
+  if (spotifyId !== null || (loadSpotifyTok() && spotifyClientId())) {
+    if (info.found && ['single', 'ep'].includes(info.type) && info.tracks.length && info.tracks.length <= 4) {
+      const extra = await spotifyAlsoOn(info).catch(() => []);
+      for (const x of extra) if (!alsoOn.some(y => norm(y.title) === norm(x.title))) alsoOn = alsoOn.concat(x);
+    }
+  }
+  alsoOn = alsoOn.sort((a, b) => (a.year || 9999) - (b.year || 9999)).slice(0, 5);
+  return { ...info, alsoOn, spotifyId };
+}
+const songBase = x => norm(String(x || '').replace(/\s*[([].*?[)\]]/g, '').replace(/\s+-\s+.*$/, ''));
+async function deezerAlsoOn(info) {
+  const first = info.artist.split(/\s*[,&]\s*/)[0];
+  const t = info.tracks[0].title;
+  const j = await getJson(`https://api.deezer.com/search?q=${encodeURIComponent(`${first} ${t}`)}&limit=25`, 8000, 'Deezer');
+  const ids = [];
+  for (const x of j.data || []) {
+    if (!x.album || songBase(x.title) !== songBase(t) || !norm(x.artist && x.artist.name).includes(norm(first))) continue;
+    if (norm(x.album.title) === norm(info.title) || ids.includes(x.album.id)) continue;
+    ids.push(x.album.id);
+  }
+  const out = [];
+  for (const id of ids.slice(0, 4)) {
+    const a = await getJson(`https://api.deezer.com/album/${id}`, 8000, 'Deezer').catch(() => null);
+    if (!a || a.record_type !== 'album' || !norm(a.artist && a.artist.name).includes(norm(first))) continue;
+    out.push({ title: a.title, year: +(a.release_date || '').slice(0, 4) || null, art: a.cover_medium || a.cover_big || null });
+  }
+  return out;
+}
+async function spotifyAlsoOn(info) {
+  const first = info.artist.split(/\s*[,&]\s*/)[0];
+  const t = info.tracks[0].title;
+  const j = await spotifyApi(`/search?type=track&limit=10&q=${encodeURIComponent(`track:${t} artist:${first}`)}`);
+  const out = [];
+  for (const x of (j.tracks && j.tracks.items || []).filter(Boolean)) {
+    const al = x.album;
+    if (!al || al.album_type !== 'album' || songBase(x.name) !== songBase(t)) continue;
+    if (!(al.artists || []).some(ar => norm(ar.name).includes(norm(first)))) continue;
+    if (norm(al.name) === norm(info.title) || out.some(y => norm(y.title) === norm(al.name))) continue;
+    out.push({ title: al.name, year: +(al.release_date || '').slice(0, 4) || null, art: spImg(al.images), spotifyId: al.id });
+  }
+  return out;
 }
 
 // MusicBrainz wil hooguit één verzoek per seconde

@@ -223,9 +223,11 @@ function renderPlayer(g) {
   if (g.error) {
     $('#title').textContent = 'Niet bereikbaar';
     $('#artist').textContent = g.error;
+    $('#artist').classList.add('no-label');
     $('#album').textContent = '';
   } else {
     $('#title').textContent = g.empty ? 'Niets aan het afspelen' : (g.track.title || 'Onbekend');
+    $('#artist').classList.remove('no-label');
     $('#artist').textContent = g.track.artist || '';
     $('#album').textContent = g.track.album || '';
   }
@@ -2155,6 +2157,8 @@ $('#artist-body').addEventListener('click', async e => {
     const m = /open\.spotify\.com\/(artist|track|album)\/([A-Za-z0-9]+)/.exec(spLink.href);
     if (m) { e.preventDefault(); return openInSpotify(m[1], '', m[2]); }
   }
+  const alsoOn = e.target.closest('[data-album-open]');
+  if (alsoOn && albumShown) return openAlbum(albumShown.artist, alsoOn.dataset.albumOpen);
   const rel = e.target.closest('[data-artist]');
   if (rel) return openArtist(rel.dataset.artist);
   if (e.target.closest('#tm-key-save')) {
@@ -2257,6 +2261,10 @@ function renderAlbum(a, askedArtist) {
         <span class="al-dur">${t.duration ? fmtD(t.duration) : ''}</span>
         <button type="button" class="icon-btn small sp-more" data-atrack-more="${i}" aria-label="Meer opties voor ${esc(t.title)}">${ICON.more}</button>
       </div>`).join('')}</div></div>
+    ${a.alsoOn && a.alsoOn.length ? `<div class="ar-sec"><h3>Staat ook op</h3><div class="al-also">${a.alsoOn.map(x => `
+      <button type="button" class="al-also-item" data-album-open="${esc(x.title)}" title="Over het album ${esc(x.title)}">
+        ${x.art ? `<img src="${esc(x.art)}" alt="" loading="lazy">` : `<span class="al-also-ph">${ICON.note}</span>`}
+        <span><b>${esc(x.title)}</b>${x.year ? `<small>${x.year}</small>` : ''}</span></button>`).join('')}</div></div>` : ''}
     <p class="ar-credit">Gegevens: ${a.deezer ? `<a href="${esc(a.deezer)}" target="_blank" rel="noopener">Deezer</a>` : 'Deezer'}${a.spotifyId ? ', Spotify' : ''}.</p>`;
   $('#artist-dlg').scrollTop = 0;
 }
