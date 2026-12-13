@@ -15,6 +15,7 @@ The interface is in Dutch.
 - Browse Sonos playlists and the music library (shared folders/NAS), and delete Sonos playlists
 - Radio search: find stations (via TuneIn), play them and save them as Sonos favorites
 - **Radio with album art**: while a station plays, the app looks up the cover and album of the current song (via Deezer) and shows it together with the station. Choose one of four layouts in the settings: cover with station stamp, station on top with recently played songs, station in the spotlight, or stacked cards
+- **Song facts**: release year, tempo (BPM) and chart history under the title: Dutch Top 40, Single Top 100, Flemish Ultratop 50 and the NPO Radio 2 Top 2000 (with a chart of its positions per year). Taken from the Dutch Wikipedia, Wikidata, MusicBrainz and Deezer; can be turned off in the settings
 - **Moving background**: a living background made from the colours of the album art, or a muted 10-second loop from the official music video (falls back to the living cover when there is no clip). Choose it in the settings, or turn it off
 - Scenes such as "Morning" or "Everything off": group rooms, set the volume and start a favorite in one click, with an optional global hotkey and a tray entry
 - Sleep timer (15 minutes to 1.5 hours)

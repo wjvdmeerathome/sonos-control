@@ -587,7 +587,29 @@ details.more p { margin: 6px 0; }
 @media (prefers-reduced-motion: reduce) { .pb-cover i, .player-bg ~ .art-wrap img#art { animation: none !important; } }
 
 .lyrics-note { position: sticky; top: 0; z-index: 2; backdrop-filter: blur(8px); display: flex; gap: 8px; align-items: flex-start; font-size: 12px; line-height: 1.45; color: #ffd89a; background: rgba(48, 38, 20, .92); border: 1px solid rgba(255, 184, 77, .25); border-radius: 8px; padding: 8px 10px; margin: 0 0 12px; font-weight: 400; }
+.lyrics-note { cursor: pointer; transition: opacity .4s; }
+.lyrics-note.gone { opacity: 0; }
+.lyrics-note.on-art { position: absolute; top: 10px; left: 10px; right: 10px; margin: 0; z-index: 4; }
 .lyrics-note svg { width: 15px; height: 15px; flex: none; margin-top: 1px; }
 .full-lyrics .lyrics-note { font-size: 14px; max-width: 640px; }
+
+/* ---------------- feiten over het nummer */
+.song-facts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; cursor: pointer; }
+.fact { font-size: 12px; padding: 3px 9px; border-radius: 99px; background: rgba(255,255,255,.07); border: 1px solid var(--line); color: var(--text); white-space: nowrap; font-family: inherit; }
+.fact b { font-weight: 600; color: var(--accent); margin-right: 2px; }
+.fact.more { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); cursor: pointer; }
+.fact.more svg { width: 13px; height: 13px; }
+.song-facts:hover .fact.more { color: var(--text); }
+.st-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.st-tile { background: rgba(255,255,255,.04); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.st-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; }
+.st-value { font-size: 24px; font-weight: 700; margin-top: 2px; }
+.st-sub { font-size: 12px; color: var(--muted); line-height: 1.45; margin-top: 2px; }
+.st-chart { margin-top: 14px; }
+.st-chart svg { width: 100%; height: auto; margin-top: 6px; overflow: visible; }
+.st-chart path { fill: none; stroke: var(--accent); stroke-width: 2; }
+.st-chart circle { fill: var(--accent); }
+.st-chart text { fill: var(--muted); font-size: 10px; }
+.st-label .muted { text-transform: none; letter-spacing: 0; }
 
 [hidden] { display: none !important; }

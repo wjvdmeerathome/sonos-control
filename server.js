@@ -1037,6 +1037,184 @@ async function findVideo({ artist, title }) {
   return res;
 }
 
+// ---------------------------------------------------------------- Feiten over het nummer
+// Jaar (Wikidata / MusicBrainz), BPM (Deezer) en hitnoteringen uit de tabellen op de Nederlandse Wikipedia:
+// Nederlandse Top 40, Single Top 100, NPO Radio 2 Top 2000 en de Vlaamse Ultratop 50.
+const statsCache = new Map();
+const stripTags = h => decode(String(h).replace(/<sup[\s\S]*?<\/sup>/g, '').replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+const NL_DATE = /(\d{2})-(\d{2})-(\d{4})/;
+
+function wikiTables(html) {
+  // per kopje (h2/h3/h4) de eerstvolgende tabel
+  const out = [];
+  const re = /<h[234][^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/h[234]>/g;
+  const heads = [...html.matchAll(re)].map(m => ({ id: m[1], title: stripTags(m[2]), at: m.index + m[0].length }));
+  heads.forEach((h, i) => {
+    const end = i + 1 < heads.length ? heads[i + 1].at : html.length;
+    const t = html.indexOf('<table', h.at);
+    if (t < 0 || t > end) return;
+    out.push({ title: h.title, html: html.slice(t, html.indexOf('</table>', t) + 8) });
+  });
+  return out;
+}
+function tableRows(tableHtml) {
+  return [...tableHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].map(r => [...r[1].matchAll(/<t([hd])[^>]*>([\s\S]*?)<\/t[hd]>/g)].map(c => ({ th: c[1] === 'h', text: stripTags(c[2]) })));
+}
+// weektabel: "Positie"-rijen met noteringen, "uit" tussen periodes
+function weeklyChart(tableHtml) {
+  const rows = tableRows(tableHtml);
+  const pos = [];
+  for (const r of rows) if (r[0] && /^positie/i.test(r[0].text)) for (const c of r.slice(1)) if (/^\d+$/.test(c.text)) pos.push(+c.text);
+  if (!pos.length) return null;
+  const head = stripTags((tableHtml.match(/<th[^>]*colspan[^>]*>([\s\S]*?)<\/th>/) || [])[1] || '');
+  const d = head.match(NL_DATE);
+  return { peak: Math.min(...pos), weeks: pos.length, weeksAtPeak: pos.filter(p => p === Math.min(...pos)).length, entered: d ? `${d[3]}-${d[2]}-${d[1]}` : null };
+}
+// Top 2000: kop met jaren ('99 .. '26), rij met posities
+function top2000(tableHtml) {
+  const rows = tableRows(tableHtml);
+  const head = rows.find(r => r.some(c => /^'\d{2}$/.test(c.text)));
+  const row = rows.find(r => r !== head && r.some(c => !c.th));
+  if (!head || !row) return null;
+  const years = head.filter(c => /^'\d{2}$/.test(c.text)).map(c => { const y = +c.text.slice(1); return y >= 99 ? 1900 + y : 2000 + y; });
+  const cells = row.filter(c => !c.th).slice(-years.length);
+  const list = years.map((y, i) => ({ year: y, pos: /^\d+$/.test((cells[i] || {}).text || '') ? +cells[i].text : null }));
+  const hit = list.filter(x => x.pos);
+  if (!hit.length) return null;
+  const best = hit.reduce((a, b) => (b.pos < a.pos ? b : a));
+  return { list, best: best.pos, bestYear: best.year, last: hit[hit.length - 1].pos, lastYear: hit[hit.length - 1].year, years: hit.length, edition: years[years.length - 1] };
+}
+
+async function wikidataSong(artist, title) {
+  const lit = x => JSON.stringify(String(x));
+  const tc = s => s.toLowerCase().replace(/(^|[\s(\-"'])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
+  const titles = [...new Set([title, cleanTitle(title), tc(cleanTitle(title))])].filter(Boolean);
+  const artists = [...new Set([artist, cleanArtist(artist), tc(cleanArtist(artist))])].filter(Boolean);
+  const query = `SELECT ?item ?date ?nl WHERE {
+    VALUES ?l { ${titles.flatMap(x => [lit(x) + '@en', lit(x) + '@nl']).join(' ')} }
+    VALUES ?pl { ${artists.flatMap(x => [lit(x) + '@en', lit(x) + '@nl']).join(' ')} }
+    ?item rdfs:label ?l; wdt:P175 ?p. ?p rdfs:label ?pl.
+    OPTIONAL { ?item wdt:P577 ?date. }
+    OPTIONAL { ?nl schema:about ?item; schema:isPartOf <https://nl.wikipedia.org/>. }
+  } LIMIT 10`;
+  const d = await getJson(`https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(query)}`, 10000, 'Wikidata');
+  const b = (d.results && d.results.bindings) || [];
+  if (!b.length) return null;
+  const years = b.map(x => x.date && +x.date.value.slice(0, 4)).filter(Boolean);
+  const nl = b.find(x => x.nl);
+  return { year: years.length ? Math.min(...years) : null, nl: nl ? decodeURIComponent(nl.nl.value.split('/wiki/')[1]) : null };
+}
+async function nlWikiSearch(artist, title) {
+  // zonder Wikidata-treffer: zoeken op de Nederlandse Wikipedia en controleren dat het om deze artiest gaat
+  const q = new URLSearchParams({ action: 'query', list: 'search', srsearch: `${cleanTitle(title)} ${cleanArtist(artist)}`, srnamespace: '0', srlimit: '5', format: 'json', formatversion: '2' });
+  const r = await getJson(`https://nl.wikipedia.org/w/api.php?${q}`, 8000, 'Wikipedia');
+  const nt = norm(cleanTitle(title)), na = norm(cleanArtist(artist));
+  const hit = ((r.query && r.query.search) || []).find(x => norm(x.title).startsWith(nt) && (norm(x.title).includes(na) || norm(stripTags(x.snippet)).includes(na) || norm(x.title) === nt));
+  return hit ? hit.title.replace(/ /g, '_') : null;
+}
+async function nlWikiPage(page) {
+  const p = await getJson(`https://nl.wikipedia.org/w/api.php?action=parse&page=${encodeURIComponent(page)}&prop=text|wikitext&format=json&formatversion=2&redirects=1`, 10000, 'Wikipedia');
+  return p && p.parse ? { title: p.parse.title, html: p.parse.text, wikitext: p.parse.wikitext } : null;
+}
+// noteringen uit het infovak ("*1 (Nederlandse Top 40, ...)") en uit de lopende tekst
+function infoboxCharts(wikitext) {
+  const out = {};
+  const m = String(wikitext || '').match(/\|\s*Hitlijsten\s*=([\s\S]*?)\n\|\s*\w/);
+  if (!m) return out;
+  for (const line of m[1].split('\n')) {
+    const x = line.match(/^\*\s*(\d+)\s*(.*)$/);
+    if (!x) continue;
+    const txt = x[2].replace(/<ref[\s\S]*?(<\/ref>|\/>)/g, '').replace(/\[\[(?:[^|\]]*\|)?([^\]]*)\]\]/g, '$1');
+    if (/Nederlandse Top 40/.test(txt) && !out.top40) out.top40 = { peak: +x[1] };
+    if (/Single Top 100/.test(txt) && !out.top100) out.top100 = { peak: +x[1] };
+    if (/Ultratop 50/.test(txt) && !out.ultratop) out.ultratop = { peak: +x[1] };
+  }
+  return out;
+}
+function proseCharts(text) {
+  const out = {};
+  const grab = (re, k) => {
+    const sm = text.match(new RegExp(re.source + '[^.]{0,120}', 'i'));
+    if (!sm) return;
+    const pk = sm[0].match(/(?:nummer|plaats|positie|plek)\s*(\d{1,3})|(\d{1,3})(?:e|ste|de)\s*(?:plaats|plek|positie)/i);
+    const wk = sm[0].match(/(\d{1,3})\s*weken/i);
+    if (pk) out[k] = { peak: +(pk[1] || pk[2]), weeks: wk ? +wk[1] : undefined };
+  };
+  grab(/Nederlandse Top 40/, 'top40');
+  grab(/Single Top 100/, 'top100');
+  grab(/Ultratop 50/, 'ultratop');
+  return out;
+}
+async function deezerTrack(artist, title) {
+  const q = `artist:"${cleanArtist(artist).split(/\s+(?:ft\.?|feat\.?|&|x)\s+/i)[0]}" track:"${cleanTitle(title)}"`;
+  const r = await getJson(`https://api.deezer.com/search?q=${encodeURIComponent(q)}&limit=5`, 8000, 'Deezer');
+  const t = (r.data || []).find(x => norm(x.title_short || x.title) === norm(cleanTitle(title)));
+  if (!t) return null;
+  const full = await getJson(`https://api.deezer.com/track/${t.id}`, 8000, 'Deezer').catch(() => null);
+  return full ? { bpm: full.bpm ? Math.round(full.bpm) : null, released: full.release_date || null } : null;
+}
+async function mbYear(artist, title) {
+  const q = `recording:"${cleanTitle(title).replace(/"/g, '')}" AND artist:"${cleanArtist(artist).replace(/"/g, '')}"`;
+  const r = await mb(`recording?query=${encodeURIComponent(q)}&limit=10`);
+  const years = (r.recordings || []).filter(x => x.score >= 90 && x['first-release-date']).map(x => +x['first-release-date'].slice(0, 4)).filter(Boolean);
+  return years.length ? Math.min(...years) : null;
+}
+
+async function songStats(rawArtist, rawTitle) {
+  const artist = String(rawArtist || '').trim(), title = String(rawTitle || '').trim();
+  if (!artist || !title) return { found: false };
+  const key = norm(artist) + '|' + norm(title);
+  const hit = statsCache.get(key);
+  if (hit && Date.now() - hit.at < 24 * 3600e3) return hit.value;
+  const [wd, dz] = await Promise.all([wikidataSong(artist, title).catch(() => null), deezerTrack(artist, title).catch(() => null)]);
+  let page = wd && wd.nl;
+  if (!page) page = await nlWikiSearch(artist, title).catch(() => null);
+  const res = { found: false, year: (wd && wd.year) || null, bpm: dz && dz.bpm, charts: {}, wiki: null };
+  const fromSearch = !(wd && wd.nl);
+  let p = page ? await nlWikiPage(page).catch(() => null) : null;
+  // doorverwijspagina: de regel met deze artiest volgen
+  if (p && /\{\{\s*(dpintro|dp)\b/i.test(p.wikitext || '')) {
+    const na = norm(cleanArtist(artist));
+    const line = (p.wikitext || '').split('\n').find(l => norm(l).includes(na) && /\[\[/.test(l));
+    const link = line && (line.match(/\[\[([^|\]]+)/) || [])[1];
+    p = link ? await nlWikiPage(link).catch(() => null) : null;
+  } else if (p && fromSearch && !norm(stripTags(p.html).slice(0, 30000)).includes(norm(cleanArtist(artist)))) {
+    p = null; // gevonden pagina gaat over iets anders
+  }
+  if (p) {
+    const html = p.html;
+    if (html) {
+      res.wiki = `https://nl.wikipedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g, '_'))}`;
+      for (const t of wikiTables(html)) {
+        const n = t.title.toLowerCase();
+        if (/top 2000/.test(n) && /radio 2/.test(n) && !res.charts.top2000) res.charts.top2000 = top2000(t.html) || undefined;
+        else if (/nederlandse top 40/.test(n) && !res.charts.top40) res.charts.top40 = weeklyChart(t.html) || undefined;
+        else if (/single top 100/.test(n) && !res.charts.top100) res.charts.top100 = weeklyChart(t.html) || undefined;
+        else if (/ultratop 50/.test(n) && /vlaams/.test(n) && !res.charts.ultratop) res.charts.ultratop = weeklyChart(t.html) || undefined;
+      }
+      // aanvullen uit het infovak en de tekst als er geen tabellen zijn
+      const text = stripTags(html.replace(/<table[\s\S]*?<\/table>/g, ' '));
+      for (const extra of [infoboxCharts(p.wikitext), proseCharts(text)]) {
+        for (const [k, v] of Object.entries(extra)) {
+          if (!res.charts[k]) res.charts[k] = v;
+          else if (!res.charts[k].weeks && v.weeks && res.charts[k].peak === v.peak) res.charts[k].weeks = v.weeks;
+        }
+      }
+      if (!res.year) {
+        const y = stripTags(html.slice(0, 20000)).match(/Uitgebracht\s*(?:\d{1,2}\s+\w+\s+)?(\d{4})/i);
+        if (y) res.year = +y[1];
+      }
+    }
+  }
+  if (!res.year) res.year = await mbYear(artist, title).catch(() => null);
+  if (!res.year && dz && dz.released) res.year = +dz.released.slice(0, 4);
+  for (const k of Object.keys(res.charts)) if (!res.charts[k]) delete res.charts[k];
+  res.found = !!(res.year || res.bpm || Object.keys(res.charts).length);
+  if (statsCache.size > 300) statsCache.clear();
+  statsCache.set(key, { at: Date.now(), value: res });
+  return res;
+}
+
 // ---------------------------------------------------------------- Scènes
 // Een scène zet kamers in één groep, stelt het volume in en start een favoriet,
 // of pauzeert alles. Opgeslagen in scenes.json naast de instellingen.
@@ -1534,6 +1712,9 @@ async function handleApi(req, res, url) {
     }
     if (req.method === 'GET' && parts[0] === 'artist') {
       return send(res, 200, await artistInfo(url.searchParams.get('name')));
+    }
+    if (req.method === 'GET' && parts[0] === 'stats') {
+      return send(res, 200, await songStats(url.searchParams.get('artist'), url.searchParams.get('title')));
     }
     if (req.method === 'GET' && parts[0] === 'video') {
       return send(res, 200, await findVideo({ artist: url.searchParams.get('artist'), title: url.searchParams.get('title') }));

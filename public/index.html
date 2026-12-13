@@ -46,6 +46,7 @@
             <div class="title-row"><img id="song-thumb" class="song-thumb" alt="" hidden><h1 id="title"></h1></div>
             <div id="artist" class="artist"></div>
             <div id="album" class="album"></div>
+            <div id="song-facts" class="song-facts" hidden></div>
             <div class="now-actions">
               <button id="lyrics-btn" class="btn-secondary small" type="button" aria-pressed="false"></button>
               <button id="video-btn" class="btn-secondary small" type="button" aria-pressed="false" hidden></button>
@@ -98,6 +99,11 @@
                 <button id="video-close" class="link-btn">verbergen</button>
               </span></h2>
             <div id="video-body"></div>
+          </div>
+          <div class="card wide" id="stats-card" hidden>
+            <h2>Over dit nummer <span id="stats-sub" class="count"></span>
+              <span class="h-actions"><button id="stats-close" class="link-btn">verbergen</button></span></h2>
+            <div id="stats-body"></div>
           </div>
           <div class="card wide" id="lyrics-card" hidden>
             <h2>Songtekst <span id="lyrics-sub" class="count"></span>
@@ -171,6 +177,10 @@
           <option value="clip">Loop uit de videoclip (anders levende hoes)</option>
           <option value="off">Uit</option>
         </select>
+      </label>
+      <label class="switch-row">
+        <span>Feiten over het nummer<small>Jaar, hitnoteringen en Top 2000 onder de titel (via Wikipedia, Wikidata, MusicBrainz en Deezer)</small></span>
+        <input type="checkbox" class="switch" data-local-bool="songFacts">
       </label>
       <label class="switch-row app-only">
         <span>Mini-speler bij minimaliseren</span>

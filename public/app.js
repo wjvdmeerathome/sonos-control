@@ -273,6 +273,7 @@ function renderPlayer(g) {
   renderNowActions(g);
   renderRadio(g);
   renderPlayerBg(g);
+  loadStats(g);
   renderMembers(g);
   renderGrouping(g);
   renderQueueHighlight(g);
@@ -997,6 +998,91 @@ window.addEventListener('message', e => {
   if (info.playerState === 0) { bgCmd('seekTo', [bgClipStart, true]); bgCmd('playVideo'); }
 });
 
+// ------------------------------------------------------------------ Feiten over het nummer
+// Jaar, BPM en hitnoteringen (Nederlandse Top 40, Single Top 100, Ultratop 50, NPO Radio 2 Top 2000).
+let songFacts = localStorage.getItem('sonos.songFacts') !== '0';
+let statsKey = null;
+let stats = null;
+let statsOpen = false;
+const nlDate = d => { try { return new Date(d).toLocaleDateString('nl-NL', { day: 'numeric', month: 'long', year: 'numeric' }); } catch { return d; } };
+const wk = n => `${n} ${n === 1 ? 'week' : 'weken'}`;
+
+function loadStats(g) {
+  const t = songFacts ? trackInfo(g) : null;
+  const key = t ? `${t.artist}|${t.title}` : null;
+  if (key === statsKey) return;
+  statsKey = key;
+  stats = null;
+  renderStats(g);
+  if (!key) return;
+  api(`stats?${new URLSearchParams({ artist: t.artist, title: t.title })}`).then(r => {
+    if (statsKey !== key) return;
+    stats = r;
+    renderStats(currentGroup());
+  }).catch(() => { });
+}
+function renderStats(g) {
+  const facts = $('#song-facts');
+  const s = stats && stats.found ? stats : null;
+  const c = (s && s.charts) || {};
+  const chips = [];
+  if (s && s.year) chips.push(`<span class="fact">${s.year}</span>`);
+  if (c.top40) chips.push(`<span class="fact"><b>Top 40</b> #${c.top40.peak}${c.top40.weeks ? ` · ${c.top40.weeks} wk` : ''}</span>`);
+  else if (c.top100) chips.push(`<span class="fact"><b>Top 100</b> #${c.top100.peak}${c.top100.weeks ? ` · ${c.top100.weeks} wk` : ''}</span>`);
+  if (c.top2000) chips.push(`<span class="fact"><b>Top 2000</b> #${c.top2000.last} (${c.top2000.lastYear})</span>`);
+  facts.hidden = !songFacts || !chips.length;
+  facts.innerHTML = chips.length ? chips.join('') + `<button class="fact more" type="button">${ICON.chart} meer</button>` : '';
+  facts.title = 'Meer over dit nummer';
+  $('#stats-card').hidden = !(statsOpen && songFacts);
+  if (!statsOpen) return;
+  const t = trackInfo(g);
+  $('#stats-sub').textContent = t ? `${t.title} — ${t.artist}` : '';
+  const body = $('#stats-body');
+  if (!t) { body.innerHTML = '<p class="muted">Geen nummer.</p>'; return; }
+  if (!stats) { body.innerHTML = '<p class="muted">Feiten opzoeken…</p>'; return; }
+  if (!s) { body.innerHTML = '<p class="muted">Geen gegevens gevonden over dit nummer.</p>'; return; }
+  const tile = (label, value, sub = '') => `<div class="st-tile"><div class="st-label">${label}</div><div class="st-value">${value}</div>${sub ? `<div class="st-sub">${sub}</div>` : ''}</div>`;
+  const chart = (name, x) => x ? tile(name, `#${x.peak}`, [x.weeks ? wk(x.weeks) : '', x.weeksAtPeak > 1 ? `${x.weeksAtPeak} weken op #${x.peak}` : '', x.entered ? `binnen op ${nlDate(x.entered)}` : ''].filter(Boolean).join('<br>')) : '';
+  const tiles = [
+    s.year ? tile('Uitgebracht', s.year) : '',
+    s.bpm ? tile('Tempo', `${s.bpm}`, 'BPM') : '',
+    chart('Nederlandse Top 40', c.top40) || tile('Nederlandse Top 40', '–', 'geen notering bekend'),
+    chart('Single Top 100', c.top100),
+    chart('Vlaamse Ultratop 50', c.ultratop),
+    c.top2000 ? tile('NPO Radio 2 Top 2000', `#${c.top2000.last}`, `in ${c.top2000.lastYear}<br>hoogste: #${c.top2000.best} (${c.top2000.bestYear})<br>${c.top2000.years}× genoteerd`) : '',
+  ].filter(Boolean).join('');
+  body.innerHTML = `<div class="st-grid">${tiles}</div>${c.top2000 ? top2000Chart(c.top2000) : ''}
+    <p class="lyrics-credit">Bronnen: ${s.wiki ? `<a href="${esc(s.wiki)}" target="_blank" rel="noopener">Wikipedia</a>` : 'Wikipedia'}, Wikidata, MusicBrainz en Deezer. Noteringen zoals ze op Wikipedia staan; niet elk nummer staat erin.</p>`;
+}
+// Top 2000 door de jaren heen: hoger in de lijst = hoger in de grafiek
+function top2000Chart(t) {
+  const L = t.list, W = 640, H = 120, P = 22;
+  const vals = L.filter(x => x.pos).map(x => x.pos);
+  const lo = Math.max(...vals), hi = Math.min(...vals);
+  const x = i => P + (i * (W - 2 * P)) / Math.max(1, L.length - 1);
+  const y = p => (lo === hi ? H / 2 : P / 2 + ((p - hi) * (H - P * 1.5)) / (lo - hi));
+  let path = '', pen = false;
+  L.forEach((e, i) => { if (e.pos) { path += `${pen ? 'L' : 'M'}${x(i).toFixed(1)},${y(e.pos).toFixed(1)}`; pen = true; } else pen = false; });
+  const dots = L.map((e, i) => e.pos ? `<circle cx="${x(i).toFixed(1)}" cy="${y(e.pos).toFixed(1)}" r="3"><title>${e.year}: #${e.pos}</title></circle>` : '').join('');
+  const labels = L.map((e, i) => (i % 3 === 0 || i === L.length - 1) ? `<text x="${x(i).toFixed(1)}" y="${H + 12}" text-anchor="middle">'${String(e.year).slice(2)}</text>` : '').join('');
+  return `<div class="st-chart"><div class="st-label">Top 2000 per jaar <span class="muted">(hoogste #${hi}, laagste #${lo})</span></div>
+    <svg viewBox="0 0 ${W} ${H + 16}" role="img" aria-label="Top 2000-noteringen per jaar"><path d="${path}"/>${dots}${labels}</svg></div>`;
+}
+$('#song-facts').addEventListener('click', () => { statsOpen = true; renderStats(currentGroup()); $('#stats-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' }); });
+$('#stats-close').addEventListener('click', () => { statsOpen = false; renderStats(currentGroup()); });
+function setSongFacts(on) {
+  songFacts = on;
+  localStorage.setItem('sonos.songFacts', on ? '1' : '0');
+  statsKey = null;
+  if (!on) statsOpen = false;
+  const g = currentGroup();
+  if (g) loadStats(g);
+}
+document.querySelectorAll('[data-local-bool]').forEach(el => {
+  el.checked = localStorage.getItem('sonos.' + el.dataset.localBool) !== '0';
+  el.addEventListener('change', () => { if (el.dataset.localBool === 'songFacts') setSongFacts(el.checked); });
+});
+
 // Instellingen die alleen in deze app/browser gelden (ook in de webversie)
 document.querySelectorAll('[data-local]').forEach(el => {
   el.value = localStorage.getItem('sonos.' + el.dataset.local) || el.querySelector('option').value;
@@ -1058,8 +1144,22 @@ function lyricsPos() {
   if (tm.mode === 'radio') return (Date.now() - tm.start) / 1000 + radioLyricsOffset;
   return prog.pos + (prog.playing ? (Date.now() - prog.at) / 1000 : 0);
 }
+// Melding verschijnt één keer per nummer en verdwijnt na 6 seconden (of bij klikken);
+// in de kop van de kaart blijft "geschat" / "scrolt niet mee" staan.
+let lyricsNoteSeen = null;
 function lyricsNote(text) {
-  return `<div class="lyrics-note">${ICON.info || ''}<span>${text}</span></div>`;
+  if (lyricsNoteSeen === lyricsKey) return '';
+  return `<div class="lyrics-note" role="status">${ICON.info || ''}<span>${text}</span></div>`;
+}
+function armLyricsNote(el) {
+  const n = el.querySelector('.lyrics-note');
+  if (!n) return;
+  lyricsNoteSeen = lyricsKey;
+  // op de hoes valt de bovenkant weg in de vervaging: daar de melding los over de hoes leggen
+  if (el.id === 'art-lyrics') { n.classList.add('on-art'); el.parentElement.appendChild(n); }
+  const hide = () => { n.classList.add('gone'); setTimeout(() => n.remove(), 400); };
+  n.addEventListener('click', e => { e.stopPropagation(); hide(); });
+  setTimeout(hide, 6000);
 }
 
 async function loadLyrics(g) {
@@ -1107,6 +1207,7 @@ function renderLyrics() {
     const note = tm.mode === 'radio' ? lyricsNote('Radio: het meescrollen is geschat vanaf het begin van het nummer. Loopt het niet gelijk? Klik op de regel die je nu hoort.') : '';
     el.innerHTML = note + lyrics.synced.map((l, i) => (l.text ? `<div class="ln" data-i="${i}" data-t="${l.t}">${esc(l.text)}</div>` : `<div class="ln gap" data-i="${i}"></div>`)).join('');
     el.scrollTo({ top: 0, behavior: 'instant' });
+    armLyricsNote(el);
     lyricsTick();
   } else {
     el.classList.add('plain');
@@ -1117,6 +1218,7 @@ function renderLyrics() {
         : 'Scrolt niet automatisch mee: Sonos geeft voor deze bron geen positie in het nummer door.';
     el.innerHTML = lyricsNote(why) + String(lyrics.plain || (hasTimes ? lyrics.synced.map(l => l.text).join('\n') : '')).split('\n').map(l => (l.trim() ? `<div class="ln">${esc(l)}</div>` : '<div class="ln gap"></div>')).join('');
     el.scrollTo({ top: 0, behavior: 'instant' });
+    armLyricsNote(el);
   }
   $('#lyrics-sub').textContent += el.classList.contains('plain') ? ' · scrolt niet mee' : tm.mode === 'radio' ? ' · geschat' : '';
 }
