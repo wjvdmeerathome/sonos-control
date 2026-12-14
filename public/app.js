@@ -40,8 +40,46 @@ async function act(path, body = {}) {
   if (!sseOk) setTimeout(poll, 350);
 }
 
+// Radio: is het nummer volgens de lengte al voorbij en meldt de zender nog geen nieuw nummer?
+// Dan is er waarschijnlijk iemand aan het praten of reclame (rond het hele uur: nieuws).
+let lastRawState = null;
+const BREAK_GRACE = 8000;
+function radioSongEnd(g) {
+  const r = g.radio;
+  if (g.source !== 'radio' || !r || !r.trackStart || !g.track || !g.track.artist) return 0;
+  let len = r.songLength || 0;
+  const sel = g.id === selected && lyrics && lyrics.found && lyricsKey === `${g.track.artist}|${g.track.title}`;
+  if (!len && sel && lyrics.duration) len = lyrics.duration;
+  if (!len && sel && lyrics.synced && lyrics.synced.length) len = lyrics.synced[lyrics.synced.length - 1].t + 20;
+  if (!len) return 0;
+  const offset = g.id === selected ? radioLyricsOffset : 0;
+  return r.trackStart + (len - offset) * 1000;
+}
+function radioBreakLabel(now = new Date()) {
+  const m = now.getMinutes();
+  return m >= 58 || m <= 6 ? 'Nieuws' : 'Reclame of gesproken woord';
+}
+function markRadioBreaks(list) {
+  return list.map(g => {
+    const end = radioSongEnd(g);
+    if (!end || Date.now() < end + BREAK_GRACE) return g;
+    const r = g.radio;
+    return {
+      ...g, radioBreak: true, songEnded: { artist: g.track.artist, title: g.track.title },
+      track: { ...g.track, title: radioBreakLabel(), artist: '', album: '', art: r.stationArt || null, duration: 0, position: 0 },
+      radio: { ...r, cover: false, trackStart: null, history: [{ artist: g.track.artist, title: g.track.title, art: g.track.art }, ...(r.history || [])] },
+    };
+  });
+}
+setInterval(() => {
+  if (!lastRawState) return;
+  const sig = markRadioBreaks(lastRawState.groups).map(g => (g.radioBreak ? g.track.title : '')).join('|');
+  const cur = groups.filter(g => !g.virtual).map(g => (g.radioBreak ? g.track.title : '')).join('|');
+  if (sig !== cur) applyState(lastRawState);
+}, 2000);
 function applyState(s) {
-  groups = withPc(s.groups);
+  lastRawState = s;
+  groups = withPc(markRadioBreaks(s.groups));
   setStatus(null);
   render();
   updateSmtc();

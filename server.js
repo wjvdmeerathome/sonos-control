@@ -331,7 +331,7 @@ async function groupState(g) {
       noteRadioTrack(g.id, radioExtra.name, artist, title, song);
       const hist = radioHistory.get(g.id) || [];
       const nowItem = hist[0] && norm(hist[0].title) === norm(title) ? hist[0] : null;
-      radioInfo = { station: radioExtra.name, stationArt: radioExtra.art, cover: !!song, trackStart: nowItem ? nowItem.start : null, history: hist.slice(1).map(({ start, ...x }) => x) };
+      radioInfo = { station: radioExtra.name, stationArt: radioExtra.art, cover: !!song, trackStart: nowItem ? nowItem.start : null, songLength: song && song.duration || 0, history: hist.slice(1).map(({ start, ...x }) => x) };
     }
 
     if (tag(ti, 'CurrentTransportState') === 'PLAYING') {
@@ -398,6 +398,7 @@ async function findSongCover(artist, title) {
     album: best.album && norm(best.album.title) !== norm(best.title) ? best.album.title : '',
     art: best.album && (best.album.cover_xl || best.album.cover_big),
     thumb: best.album && best.album.cover_medium,
+    duration: best.duration || 0,
   };
 }
 const radioHistory = new Map(); // groep -> laatste nummers, nieuwste eerst
@@ -856,6 +857,7 @@ async function getLyrics({ artist, title, album, duration }) {
   const res = !hit ? { found: false }
     : {
       found: true,
+      duration: hit.duration || 0,
       instrumental: !!hit.instrumental,
       artist: hit.artistName, title: hit.trackName,
       synced: hit.syncedLyrics ? parseLrc(hit.syncedLyrics) : null,
