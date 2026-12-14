@@ -1682,6 +1682,7 @@ document.querySelectorAll('[data-local]').forEach(el => {
   el.addEventListener('change', () => {
     if (el.dataset.local === 'radioLayout') setRadioLayout(el.value);
     if (el.dataset.local === 'playerBg') setPlayerBg(el.value);
+    if (el.dataset.local === 'radioLyricsLead') localStorage.setItem('sonos.radioLyricsLead', el.value);
   });
 });
 if (!window.sonosApp) {
@@ -1734,6 +1735,8 @@ function applyLyricsVisibility() {
 // Hoe ver het nummer is. Bij radio weet Sonos dat niet; als de app het nummer heeft zien beginnen, schatten we
 // het vanaf dat moment. Klik op de regel die je hoort om de schatting bij te stellen.
 let radioLyricsOffset = 0;
+// radio komt via Sonos een fractie later binnen dan de zender het nummer meldt: tekst iets eerder tonen
+const radioLyricsLead = () => { const v = parseFloat(localStorage.getItem('sonos.radioLyricsLead')); return Number.isFinite(v) ? v : 0.8; };
 function lyricsTiming(g) {
   if (g && g.track && g.track.duration) return { mode: 'sonos' };
   if (g && g.source === 'radio' && g.radio && g.radio.trackStart) return { mode: 'radio', start: g.radio.trackStart };
@@ -1742,7 +1745,7 @@ function lyricsTiming(g) {
 }
 function lyricsPos() {
   const tm = lyricsTiming(currentGroup());
-  if (tm.mode === 'radio') return (Date.now() - tm.start) / 1000 + radioLyricsOffset;
+  if (tm.mode === 'radio') return (Date.now() - tm.start) / 1000 + radioLyricsOffset + radioLyricsLead();
   return prog.pos + (prog.playing ? (Date.now() - prog.at) / 1000 : 0);
 }
 // Melding verschijnt één keer per nummer en verdwijnt na 6 seconden (of bij klikken);
@@ -1923,7 +1926,7 @@ for (const id of ['#lyrics', '#art-lyrics', '#full-lyrics']) {
     const tm = lyricsTiming(currentGroup());
     if (tm.mode === 'radio') {
       // radio kan niet verspringen: de schatting bijstellen zodat deze regel nu de huidige is
-      radioLyricsOffset = +ln.dataset.t + 0.3 - (Date.now() - tm.start) / 1000;
+      radioLyricsOffset = +ln.dataset.t + 0.3 - (Date.now() - tm.start) / 1000 - radioLyricsLead();
       localStorage.setItem('sonos.radioLyricsOffset', String(radioLyricsOffset));
       lyricsLine = -2;
       lyricsTick();
