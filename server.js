@@ -463,11 +463,12 @@ function noteListen(g, x) {
 function recentList() {
   return loadListen().recent.slice(0, 24).map(({ uri, meta, key, ...r }) => r);
 }
-function listeningStats(days) {
+// src: 'all', 'own' (zelf gekozen: Spotify, wachtrij, playlists) of 'radio'
+function listeningStats(days, src = 'all', n = 5) {
   const d = Math.max(1, Math.min(LISTEN_DAYS, +days || 7));
   const now = Date.now();
   const from = now - d * 864e5;
-  const plays = loadListen().plays.filter(p => p.t >= from);
+  const plays = loadListen().plays.filter(p => p.t >= from && (src === 'radio' ? p.kind === 'radio' : src === 'own' ? p.kind !== 'radio' : true));
   const top = (keyOf, label, n = 5) => {
     const m = new Map();
     for (const p of plays) {
@@ -489,14 +490,38 @@ function listeningStats(days) {
   }
   const hours = Array(24).fill(0);
   for (const p of plays) hours[new Date(p.t).getHours()]++;
+  // extra's voor de terugblik (Wrapped)
+  const weekdays = Array(7).fill(0);
+  const dayCount = new Map();
+  for (const p of plays) {
+    const dt = new Date(p.t);
+    weekdays[dt.getDay()]++;
+    const k = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    dayCount.set(k, (dayCount.get(k) || 0) + 1);
+  }
+  const busiest = [...dayCount.entries()].sort((a, b) => b[1] - a[1])[0];
+  const sortedDays = [...dayCount.keys()].sort();
+  let streak = 0, run = 0, prev = null;
+  for (const k of sortedDays) {
+    const t = new Date(k + 'T12:00').getTime();
+    run = prev && Math.round((t - prev) / 864e5) === 1 ? run + 1 : 1;
+    streak = Math.max(streak, run);
+    prev = t;
+  }
+  const first = plays[0];
   return {
-    days: d,
+    days: d, src,
+    uniqueArtists: new Set(plays.map(p => norm(firstArtist(p.artist))).filter(Boolean)).size,
+    uniqueTracks: new Set(plays.map(p => norm(p.artist) + '|' + norm(p.title))).size,
+    activeDays: dayCount.size, streak, weekdays,
+    busiestDay: busiest ? { day: busiest[0], count: busiest[1] } : null,
+    first: first ? { title: first.title, artist: first.artist, art: first.art, t: first.t, station: first.station } : null,
     total: plays.length,
     since: loadListen().plays.length ? loadListen().plays[0].t : null,
     radio: plays.filter(p => p.kind === 'radio').length,
-    artists: top(p => norm(firstArtist(p.artist)), p => ({ name: firstArtist(p.artist) })),
-    tracks: top(p => norm(p.artist) + '|' + norm(p.title), p => ({ title: p.title, artist: p.artist })),
-    stations: top(p => p.kind === 'radio' && p.station, p => ({ name: p.station }), 3),
+    artists: top(p => norm(firstArtist(p.artist)), p => ({ name: firstArtist(p.artist) }), n),
+    tracks: top(p => norm(p.artist) + '|' + norm(p.title), p => ({ title: p.title, artist: p.artist }), n),
+    stations: top(p => p.kind === 'radio' && p.station, p => ({ name: p.station }), Math.min(n, 5)),
     rooms: top(p => p.room, p => ({ name: p.room }), 5),
     perDay, hours,
   };
@@ -1510,6 +1535,19 @@ async function spotifyAlsoOn(info) {
   return out;
 }
 
+// alleen een foto van de artiest (snel, voor lijstjes zoals de terugblik)
+const artistImgCache = new Map();
+async function artistImage(name) {
+  const k = norm(name);
+  if (artistImgCache.has(k)) return artistImgCache.get(k);
+  const j = await getJson(`https://api.deezer.com/search/artist?q=${encodeURIComponent(name)}&limit=5`, 6000, 'Deezer');
+  const hit = (j.data || []).find(x => norm(x.name) === k) || (j.data || [])[0];
+  const img = hit && !/\/artist\/\//.test(hit.picture_medium || '') ? (hit.picture_big || hit.picture_medium) : null;
+  artistImgCache.set(k, img);
+  if (artistImgCache.size > 300) artistImgCache.delete(artistImgCache.keys().next().value);
+  return img;
+}
+
 // MusicBrainz wil hooguit één verzoek per seconde
 let mbChain = Promise.resolve();
 let mbLast = 0;
@@ -2361,6 +2399,11 @@ async function handleApi(req, res, url) {
     if (req.method === 'GET' && parts[0] === 'player' && parts[2] === 'eq') {
       return send(res, 200, await getEq(parts[1]));
     }
+    if (req.method === 'GET' && parts[0] === 'artist-images') {
+      const names = (url.searchParams.get('names') || '').split('|').map(x => x.trim()).filter(Boolean).slice(0, 10);
+      const out = await Promise.all(names.map(n => artistImage(n).catch(() => null)));
+      return send(res, 200, Object.fromEntries(names.map((n, i) => [n, out[i]])));
+    }
     if (req.method === 'GET' && parts[0] === 'artist') {
       return send(res, 200, await artistInfo(url.searchParams.get('name')));
     }
@@ -2399,7 +2442,8 @@ async function handleApi(req, res, url) {
       return send(res, 200, recentList());
     }
     if (req.method === 'GET' && parts[0] === 'listening') {
-      return send(res, 200, listeningStats(url.searchParams.get('days')));
+      const src = ['own', 'radio'].includes(url.searchParams.get('src')) ? url.searchParams.get('src') : 'all';
+      return send(res, 200, listeningStats(url.searchParams.get('days'), src, Math.max(3, Math.min(10, +url.searchParams.get('n') || 5))));
     }
     if (req.method === 'POST' && parts[0] === 'listening' && parts[1] === 'clear') {
       return send(res, 200, clearListening());

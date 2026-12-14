@@ -170,6 +170,12 @@
                 </select>
                 <button id="listen-clear" class="link-btn" type="button">wissen</button>
               </span></h2>
+            <div class="ls-tools">
+              <div class="seg" id="listen-src" role="group" aria-label="Wat telt mee">
+                <button type="button" data-src="all">Alles</button><button type="button" data-src="own">Zelf gekozen</button><button type="button" data-src="radio">Radio</button>
+              </div>
+              <button type="button" class="btn-primary small" id="wrapped-btn">Wrapped</button>
+            </div>
             <div id="listen"></div>
           </div>
           <div class="card" id="scenes-card">
@@ -413,6 +419,13 @@
     <div id="full-lyrics" class="lyrics full-lyrics"></div>
   </div>
 
+  <dialog id="wrapped" class="wrapped" aria-label="Jouw terugblik">
+    <div class="wr-bars" id="wr-bars"></div>
+    <button type="button" class="wr-close" id="wr-close" aria-label="Sluiten">&times;</button>
+    <div class="wr-stage" id="wr-stage"></div>
+    <button type="button" class="wr-nav wr-prev" id="wr-prev" aria-label="Vorige"></button>
+    <button type="button" class="wr-nav wr-next" id="wr-next" aria-label="Volgende"></button>
+  </dialog>
   <dialog id="artist-dlg" class="dialog wide-dialog artist-dlg">
     <form method="dialog">
       <div id="artist-body"></div>

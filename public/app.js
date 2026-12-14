@@ -1384,13 +1384,25 @@ $('#recent-refresh').addEventListener('click', () => { recent = null; renderRece
 
 // ------------------------------------------------------------------ Luisterstatistieken
 let listenDays = +localStorage.getItem('sonos.listenDays') || 7;
+let listenSrc = localStorage.getItem('sonos.listenSrc') || 'all';
+const SRC_LABEL = { all: 'radio en zelf gekozen', own: 'zelf gekozen', radio: 'radio' };
+function renderListenSrc() { document.querySelectorAll('#listen-src [data-src]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.src === listenSrc))); }
+renderListenSrc();
+$('#listen-src').addEventListener('click', e => {
+  const b = e.target.closest('[data-src]');
+  if (!b || b.dataset.src === listenSrc) return;
+  listenSrc = b.dataset.src;
+  localStorage.setItem('sonos.listenSrc', listenSrc);
+  renderListenSrc();
+  listening = null; renderListening(); loadListening(true);
+});
 let listening = null;
 let listenAt = 0;
 $('#listen-days').value = String(listenDays);
 async function loadListening(force) {
   if (!force && Date.now() - listenAt < 30000) return;
   listenAt = Date.now();
-  try { listening = await api(`listening?days=${listenDays}`); } catch { listening = null; }
+  try { listening = await api(`listening?days=${listenDays}&src=${listenSrc}`); } catch { listening = null; }
   renderListening();
 }
 function renderListening() {
@@ -1413,7 +1425,7 @@ function renderListening() {
       <div class="ls-col" data-col="artists"><div class="st-label">Artiesten</div><ol class="ls-list">${bars(L.artists, x => esc(x.name))}</ol></div>
       <div class="ls-col" data-col="tracks"><div class="st-label">Nummers</div><ol class="ls-list">${bars(L.tracks, x => `${esc(x.title)} <small>${esc(x.artist)}</small>`)}</ol></div>
       <div class="ls-col"><div class="st-label">Per dag</div>${days}
-        <p class="ls-facts">${L.radio ? `${Math.round((L.radio / L.total) * 100)}% via de radio${L.stations[0] ? `, vooral ${esc(L.stations[0].name)}` : ''}<br>` : ''}
+        <p class="ls-facts">${L.radio && listenSrc === 'all' ? `${Math.round((L.radio / L.total) * 100)}% via de radio${L.stations[0] ? `, vooral ${esc(L.stations[0].name)}` : ''}<br>` : ''}
         Meestal rond ${peak}:00 uur${L.rooms.length > 1 ? `<br>Vaakst in ${esc(L.rooms[0].name)}` : ''}</p></div>
     </div>
     <p class="lyrics-credit">Bijgehouden door deze app zolang hij draait${L.since ? `, sinds ${esc(new Date(L.since).toLocaleDateString('nl-NL', { day: 'numeric', month: 'long' }))}` : ''}. Alleen op deze computer bewaard, maximaal 90 dagen.</p>`;
@@ -1431,6 +1443,107 @@ $('#listen-days').addEventListener('change', e => { listenDays = +e.target.value
 $('#listen-clear').addEventListener('click', async () => {
   if (!confirm('Je luistergeschiedenis wissen? Recent gespeeld en de statistieken beginnen dan opnieuw.')) return;
   try { await api('listening/clear', {}); recent = []; renderRecent(); loadListening(true); toast('Luistergeschiedenis gewist'); } catch (err) { toast(err.message); }
+});
+
+// ------------------------------------------------------------------ Wrapped: terugblik in verhaal-vorm
+const wr = { slides: [], i: 0, timer: null, data: null };
+const WR_MS = 7000;
+const periodLabel = d => (d <= 7 ? 'deze week' : `de afgelopen ${d} dagen`);
+function hourPersona(h) {
+  if (h >= 5 && h < 9) return ['Vroege vogel', 'Jij zet de dag in met muziek.'];
+  if (h >= 9 && h < 12) return ['Ochtendmens', 'De ochtend is jouw moment.'];
+  if (h >= 12 && h < 17) return ['Middagluisteraar', 'Muziek houdt jouw middag gaande.'];
+  if (h >= 17 && h < 20) return ['Etenstijd-DJ', 'Rond het eten gaat de muziek aan.'];
+  if (h >= 20 && h < 24) return ['Avondmens', 'Jouw avonden hebben een soundtrack.'];
+  return ['Nachtbraker', 'Als anderen slapen, luister jij nog.'];
+}
+function stationArtOf(name) {
+  const f = (favorites || []).find(x => norm(x.title) === norm(name));
+  return f && f.art;
+}
+function wrImg(src, cls = '') { return src ? `<img class="wr-img ${cls}" src="${esc(src)}" alt="">` : `<div class="wr-img wr-ph ${cls}">${ICON.note}</div>`; }
+function buildWrapped(L) {
+  const S = [];
+  const src = L.src || 'all';
+  const hrs = Math.round((L.total * 3.5) / 60);
+  S.push({ bg: 'a', html: `<div class="wr-kicker">Sonos Control</div><h1 class="wr-big">Jouw<br>Wrapped</h1>
+    <p class="wr-lead">${esc(periodLabel(L.days))} · ${esc(SRC_LABEL[src])}</p><p class="wr-small">Tik of gebruik de pijltjes om verder te gaan</p>` });
+  S.push({ bg: 'b', html: `<div class="wr-kicker">${esc(periodLabel(L.days))} luisterde je naar</div>
+    <div class="wr-num">${L.total.toLocaleString('nl-NL')}</div><p class="wr-lead">nummers</p>
+    <p class="wr-sub">Dat is ongeveer <b>${hrs || '<1'} uur</b> muziek, van <b>${L.uniqueArtists}</b> verschillende artiesten.</p>` });
+  if (L.first) S.push({ bg: 'c', html: `<div class="wr-kicker">Waar het begon</div>${wrImg(L.first.art, 'wr-mid')}
+    <h2 class="wr-title">${esc(L.first.title)}</h2><p class="wr-lead">${esc(L.first.artist)}</p>
+    <p class="wr-small">${esc(new Date(L.first.t).toLocaleDateString('nl-NL', { weekday: 'long', day: 'numeric', month: 'long' }))}${L.first.station ? ` · op ${esc(L.first.station)}` : ''}</p>` });
+  const ta = L.artists[0];
+  if (ta) S.push({ bg: 'd', html: `<div class="wr-kicker">Jouw nummer 1-artiest</div>${wrImg(ta.art, 'wr-round')}
+    <h2 class="wr-title wr-huge">${esc(ta.name)}</h2><p class="wr-sub"><b>${ta.count}×</b> gehoord${L.total ? `, ${Math.round((ta.count / L.total) * 100)}% van alles` : ''}</p>` });
+  if (L.artists.length > 1) S.push({ bg: 'e', html: `<div class="wr-kicker">Jouw top-artiesten</div><ol class="wr-list">${L.artists.slice(0, 5).map((x, i) => `
+    <li style="--d:${i * 120}ms"><span class="wr-rank">${i + 1}</span>${wrImg(x.art, 'wr-thumb wr-round')}<span class="wr-li"><b>${esc(x.name)}</b><small>${x.count}×</small></span></li>`).join('')}</ol>` });
+  const tt = L.tracks[0];
+  if (tt) S.push({ bg: 'f', html: `<div class="wr-kicker">Jouw nummer van ${L.days <= 7 ? 'de week' : 'de periode'}</div>${wrImg(tt.art, 'wr-mid')}
+    <h2 class="wr-title">${esc(tt.title)}</h2><p class="wr-lead">${esc(tt.artist)}</p><p class="wr-sub"><b>${tt.count}×</b> gehoord</p>` });
+  if (L.tracks.length > 1) S.push({ bg: 'g', html: `<div class="wr-kicker">Jouw top-nummers</div><ol class="wr-list">${L.tracks.slice(0, 5).map((x, i) => `
+    <li style="--d:${i * 120}ms"><span class="wr-rank">${i + 1}</span>${wrImg(x.art, 'wr-thumb')}<span class="wr-li"><b>${esc(x.title)}</b><small>${esc(x.artist)} · ${x.count}×</small></span></li>`).join('')}</ol>` });
+  if (src !== 'own' && L.stations.length) {
+    const st = L.stations[0];
+    S.push({ bg: 'h', html: `<div class="wr-kicker">Op de radio</div>${wrImg(stationArtOf(st.name), 'wr-mid wr-logo')}
+      <h2 class="wr-title">${esc(st.name)}</h2><p class="wr-sub">was jouw zender, met <b>${st.count}</b> nummers.${src === 'all' && L.radio ? ` ${Math.round((L.radio / L.total) * 100)}% van wat je hoorde kwam van de radio.` : ''}</p>
+      ${L.stations.length > 1 ? `<p class="wr-small">Daarna: ${L.stations.slice(1, 4).map(x => esc(x.name)).join(', ')}</p>` : ''}` });
+  }
+  const peak = L.hours.indexOf(Math.max(...L.hours));
+  const [pName, pText] = hourPersona(peak);
+  const hmax = Math.max(1, ...L.hours);
+  S.push({ bg: 'i', html: `<div class="wr-kicker">Jouw luistertype</div><h2 class="wr-title wr-huge">${pName}</h2><p class="wr-sub">${pText} Je luistert het meest rond <b>${peak}:00 uur</b>.</p>
+    <div class="wr-hours">${L.hours.map((h, i) => `<i class="${i === peak ? 'pk' : ''}" style="height:${Math.max(4, (h / hmax) * 100)}%;--d:${i * 25}ms"></i>`).join('')}</div><div class="wr-hl"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div>` });
+  const facts = [];
+  if (L.busiestDay) facts.push(`Je drukste dag was <b>${esc(new Date(L.busiestDay.day + 'T12:00').toLocaleDateString('nl-NL', { weekday: 'long', day: 'numeric', month: 'long' }))}</b> met ${L.busiestDay.count} nummers.`);
+  if (L.streak > 1) facts.push(`Je luisterde <b>${L.streak} dagen</b> achter elkaar.`);
+  if (L.rooms[0]) facts.push(`De muziek stond het vaakst aan in <b>${esc(L.rooms[0].name)}</b>.`);
+  if (facts.length) S.push({ bg: 'j', html: `<div class="wr-kicker">Nog even dit</div><div class="wr-facts">${facts.map((f, i) => `<p style="--d:${i * 200}ms">${f}</p>`).join('')}</div>` });
+  S.push({ bg: 'k', summary: true, html: `<div class="wr-card">
+      <div class="wr-card-head">${wrImg(ta && ta.art || tt && tt.art, 'wr-card-img')}<div><div class="wr-kicker">Mijn Wrapped</div><b>${esc(periodLabel(L.days))}</b><small>${esc(SRC_LABEL[src])}</small></div></div>
+      <div class="wr-card-cols"><div><div class="wr-kicker">Top-artiesten</div><ol>${L.artists.slice(0, 5).map(x => `<li>${esc(x.name)}</li>`).join('')}</ol></div>
+        <div><div class="wr-kicker">Top-nummers</div><ol>${L.tracks.slice(0, 5).map(x => `<li>${esc(x.title)}</li>`).join('')}</ol></div></div>
+      <div class="wr-card-cols wr-card-stats"><div><div class="wr-kicker">Nummers</div><b>${L.total.toLocaleString('nl-NL')}</b></div><div><div class="wr-kicker">Luistertype</div><b>${pName}</b></div></div>
+    </div><p class="wr-small">Bijgehouden door Sonos Control, alleen op deze computer.</p>` });
+  return S;
+}
+function wrShow(i) {
+  wr.i = Math.max(0, Math.min(wr.slides.length - 1, i));
+  const s = wr.slides[wr.i];
+  const stage = $('#wr-stage');
+  stage.className = `wr-stage wr-bg-${s.bg}`;
+  $('#wrapped').classList.toggle('wr-light', ['d', 'h', 'j'].includes(s.bg));
+  stage.innerHTML = `<div class="wr-slide">${s.html}</div>`;
+  $('#wr-bars').innerHTML = wr.slides.map((_, k) => `<span class="${k < wr.i ? 'done' : k === wr.i ? 'on' : ''}"><i style="animation-duration:${WR_MS}ms"></i></span>`).join('');
+  clearTimeout(wr.timer);
+  if (wr.i < wr.slides.length - 1) wr.timer = setTimeout(() => wrShow(wr.i + 1), WR_MS);
+}
+async function openWrapped() {
+  const btn = $('#wrapped-btn');
+  btn.disabled = true;
+  try {
+    const L = await api(`listening?days=${listenDays}&src=${listenSrc}&n=5`);
+    if (!L.total) { toast(`Nog niets om op terug te kijken voor ${periodLabel(listenDays)} (${SRC_LABEL[listenSrc]})`); return; }
+    if (!favorites) await loadFavorites().catch(() => { });
+    // foto's van de top-artiesten (anders de hoes van hun nummer)
+    try {
+      const imgs = await Promise.race([api(`artist-images?names=${enc(L.artists.slice(0, 5).map(a => a.name).join('|'))}`), new Promise(r => setTimeout(() => r({}), 4000))]);
+      for (const a of L.artists) if (imgs[a.name]) a.art = imgs[a.name];
+    } catch { }
+    wr.slides = buildWrapped(L);
+    $('#wrapped').showModal();
+    wrShow(0);
+  } catch (e) { toast(e.message); } finally { btn.disabled = false; }
+}
+$('#wrapped-btn').addEventListener('click', openWrapped);
+$('#wr-next').addEventListener('click', () => (wr.i >= wr.slides.length - 1 ? $('#wrapped').close() : wrShow(wr.i + 1)));
+$('#wr-prev').addEventListener('click', () => wrShow(wr.i - 1));
+$('#wr-close').addEventListener('click', () => $('#wrapped').close());
+$('#wrapped').addEventListener('close', () => clearTimeout(wr.timer));
+$('#wrapped').addEventListener('keydown', e => {
+  if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); $('#wr-next').click(); }
+  if (e.key === 'ArrowLeft') { e.preventDefault(); wrShow(wr.i - 1); }
 });
 
 // ------------------------------------------------------------------ Deze pc
