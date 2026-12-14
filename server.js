@@ -457,8 +457,20 @@ function noteListen(g, x) {
     ? { id: '', key: x.key, kind: 'radio', title: x.station, artist: '', art: x.stationArt || null, uri: x.uri, meta: x.meta, t: now, room }
     : { id: '', key: x.key, kind: 'track', title: x.title, artist: x.artist || '', album: x.album || '', art: x.art || null, uri: x.uri, meta: x.meta, t: now, room };
   item.id = require('crypto').createHash('sha1').update(item.key).digest('hex').slice(0, 12);
-  L.recent = [item, ...L.recent.filter(r => r.key !== item.key)].slice(0, 40);
+  if (!x.noRecent) L.recent = [item, ...L.recent.filter(r => r.key !== item.key)].slice(0, 40);
   saveListenSoon();
+}
+// Afspelen op "Deze pc" (radio in de app, Spotify via de Spotify-app) telt mee in de statistieken,
+// maar komt niet in "Recent gespeeld": die lijst is om iets opnieuw op een Sonos-speaker te starten.
+const PC_LISTEN_GROUP = { id: 'pc-local', members: [{ name: 'Deze pc' }] };
+function notePcListen(b) {
+  const kind = b.kind === 'radio' ? 'radio' : 'track';
+  const str = (v, n = 300) => typeof v === 'string' ? v.slice(0, n) : '';
+  const station = str(b.station), artist = str(b.artist), title = str(b.title);
+  const art = /^https?:\/\//.test(b.art || '') ? str(b.art, 1000) : null;
+  if (kind === 'radio' && !station) return;
+  if (kind === 'track' && !title) return;
+  noteListen(PC_LISTEN_GROUP, { kind, key: kind === 'radio' ? 'pc-r:' + norm(station) : 'pc-t:', station, artist, title: kind === 'radio' && norm(title) === norm(station) ? '' : title, art, noRecent: true });
 }
 function recentList() {
   return loadListen().recent.slice(0, 24).map(({ uri, meta, key, ...r }) => r);
@@ -2411,6 +2423,7 @@ async function handleApi(req, res, url) {
       if (req.method === 'GET' && parts[1] === 'resolve') return send(res, 200, await pcResolve(Object.fromEntries(url.searchParams)));
       if (req.method === 'GET' && parts[1] === 'now') return send(res, 200, await pcNowPlaying(url.searchParams.get('url'), url.searchParams.get('station')));
       if (req.method === 'POST' && parts[1] === 'from-sonos') return send(res, 200, await pcFromSonos((await readBody(req)).group));
+      if (req.method === 'POST' && parts[1] === 'listen') { notePcListen(await readBody(req)); return send(res, 200, { ok: true }); }
       if (req.method === 'POST' && parts[1] === 'to-sonos') return send(res, 200, (await pcToSonos(await readBody(req))) || { ok: true });
     }
     if (parts[0] === 'spotify' && parts[1] === 'player') {

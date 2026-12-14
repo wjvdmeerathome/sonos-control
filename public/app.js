@@ -1557,7 +1557,24 @@ pcAudio.preload = 'none';
 let pcNowTimer = null, pcSpTimer = null, pcSleepTimer = null;
 function withPc(list) {
   const real = list.filter(g => !g.virtual);
-  return pcOn ? [...real, pcGroup()] : real;
+  if (!pcOn) return real;
+  const g = pcGroup();
+  pcNoteListen(g);
+  return [...real, g];
+}
+// wat op deze pc speelt, telt mee in "Jouw luistergedrag" (de server houdt dubbele meldingen tegen)
+let pcListenKey = '';
+function pcNoteListen(g) {
+  if (g.state !== 'PLAYING') return;
+  const radio = g.source === 'radio';
+  const b = radio
+    ? { kind: 'radio', station: g.radio.station, artist: g.track.artist, title: g.track.title, art: g.track.art }
+    : { kind: 'track', artist: g.track.artist, title: g.track.title, art: g.track.art };
+  if (!radio && !b.title) return;
+  const key = [b.kind, b.station, b.artist, b.title].join('|');
+  if (key === pcListenKey) return;
+  pcListenKey = key;
+  fetchJson('pc/listen', b).catch(() => { pcListenKey = ''; });
 }
 function pcGroup() {
   const s = pc.mode === 'spotify' && pc.sp && pc.sp.active && pc.sp.here ? pc.sp : null;
