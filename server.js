@@ -425,7 +425,7 @@ const listenFile = () => path.join(dataDir, 'listening.json');
 let listen = null;
 let listenTimer = null;
 const listenLast = new Map(); // groep -> sleutel van wat er speelt
-const LISTEN_DAYS = 90;
+const LISTEN_DAYS = 365;
 function loadListen() {
   if (listen) return listen;
   try { listen = JSON.parse(fs.readFileSync(listenFile(), 'utf8')); } catch { listen = null; }
@@ -450,7 +450,7 @@ function noteListen(g, x) {
   if (x.title) {
     L.plays.push({ t: now, room, kind: x.kind, artist: x.artist || '', title: x.title, station: x.station || '', art: x.art || null });
     const cut = now - LISTEN_DAYS * 864e5;
-    if (L.plays.length > 20000 || L.plays[0].t < cut) L.plays = L.plays.filter(p => p.t >= cut).slice(-20000);
+    if (L.plays.length > 100000 || L.plays[0].t < cut) L.plays = L.plays.filter(p => p.t >= cut).slice(-100000);
   }
   // recent: de zender als geheel, of het losse nummer
   const item = x.kind === 'radio'

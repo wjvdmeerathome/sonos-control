@@ -1428,7 +1428,7 @@ function renderListening() {
         <p class="ls-facts">${L.radio && listenSrc === 'all' ? `${Math.round((L.radio / L.total) * 100)}% via de radio${L.stations[0] ? `, vooral ${esc(L.stations[0].name)}` : ''}<br>` : ''}
         Meestal rond ${peak}:00 uur${L.rooms.length > 1 ? `<br>Vaakst in ${esc(L.rooms[0].name)}` : ''}</p></div>
     </div>
-    <p class="lyrics-credit">Bijgehouden door deze app zolang hij draait${L.since ? `, sinds ${esc(new Date(L.since).toLocaleDateString('nl-NL', { day: 'numeric', month: 'long' }))}` : ''}. Alleen op deze computer bewaard, maximaal 90 dagen.</p>`;
+    <p class="lyrics-credit">Bijgehouden door deze app zolang hij draait${L.since ? `, sinds ${esc(new Date(L.since).toLocaleDateString('nl-NL', { day: 'numeric', month: 'long' }))}` : ''}. Alleen op deze computer bewaard, maximaal een jaar.</p>`;
 }
 $('#listen').addEventListener('click', e => {
   const b = e.target.closest('[data-ls]');
@@ -1448,7 +1448,7 @@ $('#listen-clear').addEventListener('click', async () => {
 // ------------------------------------------------------------------ Wrapped: terugblik in verhaal-vorm
 const wr = { slides: [], i: 0, timer: null, data: null };
 const WR_MS = 7000;
-const periodLabel = d => (d <= 7 ? 'deze week' : `de afgelopen ${d} dagen`);
+const periodLabel = d => (d <= 7 ? 'deze week' : d >= 365 ? 'het afgelopen jaar' : `de afgelopen ${d} dagen`);
 function hourPersona(h) {
   if (h >= 5 && h < 9) return ['Vroege vogel', 'Jij zet de dag in met muziek.'];
   if (h >= 9 && h < 12) return ['Ochtendmens', 'De ochtend is jouw moment.'];
@@ -1480,7 +1480,7 @@ function buildWrapped(L) {
   if (L.artists.length > 1) S.push({ bg: 'e', html: `<div class="wr-kicker">Jouw top-artiesten</div><ol class="wr-list">${L.artists.slice(0, 5).map((x, i) => `
     <li style="--d:${i * 120}ms"><span class="wr-rank">${i + 1}</span>${wrImg(x.art, 'wr-thumb wr-round')}<span class="wr-li"><b>${esc(x.name)}</b><small>${x.count}×</small></span></li>`).join('')}</ol>` });
   const tt = L.tracks[0];
-  if (tt) S.push({ bg: 'f', html: `<div class="wr-kicker">Jouw nummer van ${L.days <= 7 ? 'de week' : 'de periode'}</div>${wrImg(tt.art, 'wr-mid')}
+  if (tt) S.push({ bg: 'f', html: `<div class="wr-kicker">Jouw nummer van ${L.days <= 7 ? 'de week' : L.days >= 365 ? 'het jaar' : 'de periode'}</div>${wrImg(tt.art, 'wr-mid')}
     <h2 class="wr-title">${esc(tt.title)}</h2><p class="wr-lead">${esc(tt.artist)}</p><p class="wr-sub"><b>${tt.count}×</b> gehoord</p>` });
   if (L.tracks.length > 1) S.push({ bg: 'g', html: `<div class="wr-kicker">Jouw top-nummers</div><ol class="wr-list">${L.tracks.slice(0, 5).map((x, i) => `
     <li style="--d:${i * 120}ms"><span class="wr-rank">${i + 1}</span>${wrImg(x.art, 'wr-thumb')}<span class="wr-li"><b>${esc(x.title)}</b><small>${esc(x.artist)} · ${x.count}×</small></span></li>`).join('')}</ol>` });
