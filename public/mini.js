@@ -131,13 +131,21 @@ async function loadMiniLyrics(g) {
   } catch { /* dan gewoon de artiest */ }
   showSub();
 }
+// zelfde sleutels als in app.js: eerst wat voor deze zender is gelijkgezet, anders de algemene instelling
+function radioLead(station) {
+  let own;
+  try { own = JSON.parse(localStorage.getItem('sonos.radioLyricsStations'))[String(station || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()]; } catch { }
+  if (Number.isFinite(own)) return own;
+  const v = parseFloat(localStorage.getItem('sonos.radioLyricsLead'));
+  return Number.isFinite(v) ? v : 0.8;
+}
 function showSub() {
   const el = $('#sub');
   let line = '';
   if (miniLyrics && lyricsWanted()) {
     // radio: geschat vanaf het begin van het nummer (zelfde bijstelling als in het hoofdvenster)
     const rs = group && group.source === 'radio' && group.radio && group.radio.trackStart;
-    const off = rs ? +(localStorage.getItem('sonos.radioLyricsOffset') || 0) : 0;
+    const off = rs ? radioLead(group.radio.station) : 0;
     const pos = rs ? (Date.now() - rs) / 1000 + off : prog.pos + (prog.playing ? (Date.now() - prog.at) / 1000 : 0);
     for (const l of miniLyrics) { if (l.t <= pos + 0.25) line = l.text; else break; }
   }

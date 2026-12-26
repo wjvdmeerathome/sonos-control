@@ -52,7 +52,8 @@ function radioSongEnd(g) {
   if (!len && sel && lyrics.duration) len = lyrics.duration;
   if (!len && sel && lyrics.synced && lyrics.synced.length) len = lyrics.synced[lyrics.synced.length - 1].t + 20;
   if (!len) return 0;
-  const offset = g.id === selected ? radioLyricsOffset : 0;
+  const own = stationLyricsLead(r.station); // zelf gesynchroniseerd voor deze zender
+  const offset = own === null ? 0 : own - radioLyricsLead();
   return r.trackStart + (len - offset) * 1000;
 }
 function radioBreakLabel(now = new Date()) {
@@ -1864,18 +1865,24 @@ function applyLyricsVisibility() {
 
 // Hoe ver het nummer is. Bij radio weet Sonos dat niet; als de app het nummer heeft zien beginnen, schatten we
 // het vanaf dat moment. Klik op de regel die je hoort om de schatting bij te stellen.
-let radioLyricsOffset = 0;
+// Die bijstelling hoort bij de zender en blijft bewaard tot de volgende klik.
+const LEAD_KEY = 'sonos.radioLyricsStations';
+function stationLeads() { try { return JSON.parse(localStorage.getItem(LEAD_KEY)) || {}; } catch { return {}; } }
+function stationLyricsLead(station) { const v = stationLeads()[norm(station)]; return Number.isFinite(v) ? v : null; }
+function saveStationLyricsLead(station, lead) {
+  localStorage.setItem(LEAD_KEY, JSON.stringify({ ...stationLeads(), [norm(station)]: Math.round(lead * 100) / 100 }));
+}
 // radio komt via Sonos een fractie later binnen dan de zender het nummer meldt: tekst iets eerder tonen
 const radioLyricsLead = () => { const v = parseFloat(localStorage.getItem('sonos.radioLyricsLead')); return Number.isFinite(v) ? v : 0.8; };
 function lyricsTiming(g) {
   if (g && g.track && g.track.duration) return { mode: 'sonos' };
-  if (g && g.source === 'radio' && g.radio && g.radio.trackStart) return { mode: 'radio', start: g.radio.trackStart };
+  if (g && g.source === 'radio' && g.radio && g.radio.trackStart) return { mode: 'radio', start: g.radio.trackStart, station: g.radio.station };
   if (g && g.source === 'radio') return { mode: 'none', reason: 'radio' };
   return { mode: 'none', reason: 'live' };
 }
 function lyricsPos() {
   const tm = lyricsTiming(currentGroup());
-  if (tm.mode === 'radio') return (Date.now() - tm.start) / 1000 + radioLyricsOffset + radioLyricsLead();
+  if (tm.mode === 'radio') return (Date.now() - tm.start) / 1000 + (stationLyricsLead(tm.station) ?? radioLyricsLead());
   return prog.pos + (prog.playing ? (Date.now() - prog.at) / 1000 : 0);
 }
 // Melding verschijnt één keer per nummer en verdwijnt na 6 seconden (of bij klikken);
@@ -1902,8 +1909,6 @@ async function loadLyrics(g) {
   if (key === lyricsKey) return;
   lyricsKey = key;
   lyricsLine = -1;
-  radioLyricsOffset = 0;
-  localStorage.removeItem('sonos.radioLyricsOffset');
   if (!t) { lyrics = { none: true }; renderLyrics(); return; }
   lyrics = { loading: true };
   renderLyrics();
@@ -1938,7 +1943,7 @@ function renderLyrics() {
   const hasTimes = !!(lyrics.synced && lyrics.synced.length);
   if (hasTimes && tm.mode !== 'none') {
     el.classList.add('synced');
-    const note = tm.mode === 'radio' ? lyricsNote('Radio: het meescrollen is geschat vanaf het begin van het nummer. Loopt het niet gelijk? Klik op de regel die je nu hoort.') : '';
+    const note = tm.mode === 'radio' ? lyricsNote('Radio: het meescrollen is geschat vanaf het begin van het nummer. Loopt het niet gelijk? Klik op de regel die je nu hoort; de app onthoudt dat voor deze zender.') : '';
     el.innerHTML = note + lyrics.synced.map((l, i) => (l.text ? `<div class="ln" data-i="${i}" data-t="${l.t}">${esc(l.text)}</div>` : `<div class="ln gap" data-i="${i}"></div>`)).join('');
     el.scrollTo({ top: 0, behavior: 'instant' });
     armLyricsNote(el);
@@ -2056,8 +2061,8 @@ for (const id of ['#lyrics', '#art-lyrics', '#full-lyrics']) {
     const tm = lyricsTiming(currentGroup());
     if (tm.mode === 'radio') {
       // radio kan niet verspringen: de schatting bijstellen zodat deze regel nu de huidige is
-      radioLyricsOffset = +ln.dataset.t + 0.3 - (Date.now() - tm.start) / 1000 - radioLyricsLead();
-      localStorage.setItem('sonos.radioLyricsOffset', String(radioLyricsOffset));
+      saveStationLyricsLead(tm.station, +ln.dataset.t + 0.3 - (Date.now() - tm.start) / 1000);
+      toast(`Songtekst gelijkgezet en onthouden voor ${tm.station}`);
       lyricsLine = -2;
       lyricsTick();
       return;
